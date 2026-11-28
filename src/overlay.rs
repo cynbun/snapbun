@@ -505,10 +505,7 @@ impl Overlay {
 
     /// The closing animation finished.
     pub fn finished(&self) -> bool {
-        match self.closing {
-            Some(t) => !self.anim() || t.elapsed() > Duration::from_millis(520),
-            None => false,
-        }
+        self.closing.is_some()
     }
 
     // ---------- geometry ----------
@@ -595,13 +592,6 @@ impl Overlay {
                 y = sel.bottom() - h - margin;
                 x = x.min(sel.right() - w - margin).max(margin);
             }
-        }
-        // Slide up a few pixels while appearing.
-        if self.anim()
-            && let Some(t) = self.toolbar_at
-        {
-            let k = ease(t.elapsed().as_secs_f32() / 0.16);
-            y += (1.0 - k) * 6.0 * u;
         }
         let bar = Rect::from_xywh(x, y, w, h)?;
         let mut out = Vec::new();
@@ -1272,12 +1262,8 @@ impl Overlay {
             return;
         };
         let u = self.ui;
-        let k = if self.anim() {
-            ease(self.settings_at.elapsed().as_secs_f32() / 0.12)
-        } else {
-            1.0
-        };
-        let dy = (1.0 - k) * 6.0 * u;
+        let k = 1.0;
+        let dy = 0.0;
         let shift =
             |r: Rect| Rect::from_xywh(r.x(), r.y() + dy, r.width(), r.height()).unwrap_or(r);
         fill_rrect(
@@ -1678,7 +1664,7 @@ impl Overlay {
                 if tiny {
                     // A click selects the whole monitor under the cursor.
                     let m = self.monitor_at(self.mouse);
-                    self.glide_to(m);
+                    self.sel = Some(m);
                 }
                 self.toolbar_at = Some(Instant::now());
             }
@@ -1885,7 +1871,7 @@ impl Overlay {
                 if self.sel.is_none() {
                     // Pick a tool before selecting: select the monitor under the cursor first.
                     let m = self.monitor_at(self.mouse);
-                    self.glide_to(m);
+                    self.sel = Some(m);
                     self.toolbar_at = Some(Instant::now());
                 }
                 return self.press_button(Btn::Tool(t));
@@ -1996,14 +1982,8 @@ impl Overlay {
 
     pub fn render(&mut self) {
         let now = Instant::now();
-        // The overlay opens without any effect; only closing fades.
-        let open_k = 1.0;
-        let close_k = match self.closing {
-            Some(c) if self.anim() => 1.0 - ease(c.elapsed().as_secs_f32() / 0.5),
-            Some(_) => 0.0,
-            None => 1.0,
-        };
-        let fade = open_k * close_k;
+        // No opening or closing effect; things just appear and go.
+        let fade = 1.0;
 
         let blur_on = self.cfg.look.blur > 0 && self.sel.is_some();
         if blur_on != self.blur_was_on {
@@ -2125,13 +2105,6 @@ impl Overlay {
         if self.mode == Mode::Pick {
             spans.push((ms(o, 3000), ms(o, if anim { 3550 } else { 3000 })));
         }
-        if anim && let Some(t) = self.toolbar_at {
-            spans.push((t, ms(t, 180)));
-        }
-        if anim {
-            spans.push((self.panel_at, ms(self.panel_at, 140)));
-            spans.push((self.settings_at, ms(self.settings_at, 140)));
-        }
         if let Some(t) = self.size_hint_at {
             spans.push((ms(t, if anim { 500 } else { 900 }), ms(t, 950)));
         }
@@ -2142,9 +2115,6 @@ impl Overlay {
             } else {
                 spans.push((ms(*t, 1400), ms(*t, 1450)));
             }
-        }
-        if let Some(c) = self.closing {
-            spans.push((c, ms(c, 560)));
         }
         if self.hover.is_some() {
             let h = self.hover_since;
@@ -2318,10 +2288,7 @@ impl Overlay {
             return;
         };
         let u = self.ui;
-        let appear = match (self.anim(), self.toolbar_at) {
-            (true, Some(t)) => ease(t.elapsed().as_secs_f32() / 0.16),
-            _ => 1.0,
-        } * k;
+        let appear = k;
         fill_rrect(
             self.xf,
             &mut self.frame,
@@ -2514,12 +2481,9 @@ impl Overlay {
     fn draw_panel(&mut self) {
         let Some(pl) = self.panel() else { return };
         let u = self.ui;
-        let k = if self.anim() {
-            ease(self.panel_at.elapsed().as_secs_f32() / 0.12)
-        } else {
-            1.0
-        };
-        let grow = (1.0 - k) * 6.0 * u;
+        // Panels open in place, no fade or slide.
+        let k = 1.0;
+        let grow = 0.0;
         let rect = Rect::from_xywh(
             pl.rect.x(),
             pl.rect.y() + grow,
@@ -3000,7 +2964,7 @@ impl Overlay {
         let h = th.max(20.0 * u) + pad * 1.2;
         let mon = self.monitor_at(self.mouse);
         let x = mon.left() + mon.width() / 2.0 - w / 2.0;
-        let rise = (1.0 - k) * 10.0 * u;
+        let rise = 0.0;
         let y = mon.bottom() - h - 60.0 * u + rise;
         if let Some(r) = Rect::from_xywh(x, y, w, h) {
             fill_rrect(self.xf, &mut self.frame, r, 10.0 * u, with_alpha(UI_BG, k));
