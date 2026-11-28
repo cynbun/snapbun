@@ -44,6 +44,10 @@ pub enum UserEvent {
     Notice(String),
     /// A screenshot was added to the clipboard history.
     HistoryChanged,
+    /// An update check finished (`bool`: the user asked for it).
+    Update(UpdateMsg, bool),
+    /// The new installer was started (Ok) or the download failed.
+    UpdateStarted(Result<(), String>),
     /// Live colour picker refresh.
     #[cfg_attr(not(windows), allow(dead_code))]
     PickTick,
@@ -98,6 +102,12 @@ pub struct App {
     /// Quiet notices waiting to be shown, and the one on screen.
     notices: Vec<String>,
     notice: Option<crate::notice::Notice>,
+    /// The clipboard history panel, while open.
+    hist: Option<crate::histwin::HistWin>,
+    /// A newer version found by the last check.
+    found_update: Option<crate::update::Release>,
+    /// Set from the settings window; installed from the event loop.
+    pending_install: Option<crate::update::Release>,
     #[cfg(windows)]
     live: Option<(crate::livepick::LivePick, std::fs::File)>,
     #[cfg(windows)]
@@ -126,6 +136,9 @@ impl App {
             rec: None,
             notices: vec![],
             notice: None,
+            hist: None,
+            found_update: None,
+            pending_install: None,
             #[cfg(windows)]
             live: None,
             #[cfg(windows)]
@@ -142,7 +155,6 @@ impl App {
 
     /// Registers the global hotkeys. Returns a list of problems to show the user.
     pub fn register_hotkeys(&mut self, proxy: &EventLoopProxy<UserEvent>) -> Vec<String> {
-        #[cfg(not(windows))]
         use global_hotkey::GlobalHotKeyEvent;
         use global_hotkey::{GlobalHotKeyManager, HotKeyState};
         let manager = match GlobalHotKeyManager::new() {
@@ -155,20 +167,18 @@ impl App {
             .into_iter()
             .map(|(_, m)| m)
             .collect();
-        // Windows delivers hotkeys as messages on this thread, which wake the
-        // event loop by themselves: they are read in about_to_wait. On Linux
-        // they come from a helper thread, so that thread has to wake us.
-        #[cfg(not(windows))]
+        // Hotkeys arrive in a handler (on Windows inside the message loop, also
+        // while the tray menu runs its own loop); it closes an open menu and
+        // wakes the event loop with the key.
         {
             let proxy = proxy.clone();
             GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
                 if e.state() == HotKeyState::Pressed {
+                    platform::close_open_menu();
                     let _ = proxy.send_event(UserEvent::Hotkey(e.id()));
                 }
             }));
         }
-        #[cfg(windows)]
-        let _ = (proxy, HotKeyState::Pressed);
         problems
     }
 
@@ -688,6 +698,8 @@ impl App {
                 output::open_path(&d);
             }
             Some(Cmd::Settings) => self.open_settings(el),
+            Some(Cmd::HistoryPanel) => self.open_history(el),
+            Some(Cmd::CheckUpdates) => self.start_update_check(true),
             Some(Cmd::Reload) => {
                 self.cfg = Config::load();
                 self.apply_hotkeys(true);
@@ -770,6 +782,19 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::NoticeTick => self.notice_tick(el),
             UserEvent::Notice(m) => self.queue_notice(&m),
             UserEvent::HistoryChanged => self.refresh_tray_lists(),
+            UserEvent::Update(m, manual) => self.update_result(el, m, manual),
+            UserEvent::UpdateStarted(Ok(())) => {
+                self.store.save();
+                el.exit();
+            }
+            UserEvent::UpdateStarted(Err(e)) => {
+                let msg = format!("Couldn't update: {e}");
+                if let Some(s) = self.settings.as_mut() {
+                    s.view.update_status = msg.clone();
+                    s.window.request_redraw();
+                }
+                self.report(&msg);
+            }
             UserEvent::PickTick => {
                 #[cfg(windows)]
                 self.live_tick(el);
@@ -807,6 +832,10 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(windows)]
         if self.live.as_ref().is_some_and(|(p, _)| p.owns(id)) {
             self.live_event(el, event);
+            return;
+        }
+        if self.hist.as_ref().is_some_and(|h| h.window.id() == id) {
+            self.hist_event(event);
             return;
         }
         if let Some(n) = self.notice.as_mut()
@@ -919,13 +948,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        self.show_notices(el);
-        #[cfg(windows)]
-        while let Ok(e) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
-            if e.state() == global_hotkey::HotKeyState::Pressed {
-                self.user_event(el, UserEvent::Hotkey(e.id()));
-            }
+        if let Some(r) = self.pending_install.take() {
+            self.install_update(el, r);
         }
+        self.show_notices(el);
         #[cfg(windows)]
         {
             while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
@@ -1298,6 +1324,12 @@ impl App {
         use crate::settings::Out;
         match out {
             Out::Nothing => {}
+            Out::CheckUpdates => self.start_update_check(true),
+            Out::InstallUpdate => {
+                if let Some(r) = self.found_update.take() {
+                    self.pending_install = Some(r);
+                }
+            }
             Out::ClearPicked => {
                 self.store.picked.clear();
                 self.store.save();
@@ -1676,10 +1708,9 @@ impl App {
     pub fn refresh_tray_lists(&self) {
         #[cfg(windows)]
         if let Some(t) = self.tray.as_ref() {
-            let shots = history::recent(10);
             let colors: Vec<crate::color::Rgb> =
                 self.store.picked.iter().take(10).copied().collect();
-            t.refresh(&shots, &colors, self.cfg.picker.uppercase_hex);
+            t.refresh(&colors, self.cfg.picker.uppercase_hex);
         }
     }
 
@@ -1708,5 +1739,162 @@ impl App {
             return true;
         }
         false
+    }
+}
+
+impl App {
+    /// Opens the clipboard history panel near the tray.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn open_history(&mut self, el: &ActiveEventLoop) {
+        if let Some(h) = self.hist.as_ref() {
+            h.window.focus_window();
+            return;
+        }
+        let a = crate::color::Rgb::parse(&self.cfg.look.accent).unwrap_or(crate::color::Rgb(255, 111, 145));
+        self.hist = crate::histwin::HistWin::open(el, [a.0, a.1, a.2, 255]);
+        if self.hist.is_none() {
+            self.report("Couldn't open the clipboard history.");
+        }
+    }
+
+    fn hist_event(&mut self, event: WindowEvent) {
+        use crate::histwin::HistOut;
+        let Some(h) = self.hist.as_mut() else { return };
+        let out = match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                h.mouse_move((position.x as f32, position.y as f32));
+                HistOut::Nothing
+            }
+            WindowEvent::CursorLeft { .. } => {
+                h.mouse_move((-1.0, -1.0));
+                HistOut::Nothing
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => h.click(),
+            WindowEvent::Focused(false) => h.focus_lost(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed
+                    && matches!(event.logical_key, winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)) =>
+            {
+                HistOut::Close
+            }
+            WindowEvent::CloseRequested => HistOut::Close,
+            WindowEvent::RedrawRequested => {
+                h.paint();
+                HistOut::Nothing
+            }
+            _ => HistOut::Nothing,
+        };
+        match out {
+            HistOut::Nothing => {}
+            HistOut::Close => self.hist = None,
+            HistOut::OpenFolder => {
+                self.hist = None;
+                let d = history::dir();
+                let _ = std::fs::create_dir_all(&d);
+                output::open_path(&d);
+            }
+            HistOut::Copy(path) => {
+                self.hist = None;
+                let id = format!("hist:{}", path.display());
+                self.copy_from_menu(&id);
+            }
+        }
+    }
+}
+
+/// Result of a background update check, sent back to the event loop.
+pub enum UpdateMsg {
+    Latest,
+    Found(crate::update::Release),
+    Failed(String),
+}
+
+impl App {
+    /// Checks GitHub for a newer version on a helper thread. `manual` means the
+    /// user asked (show the result even when there's nothing new).
+    fn start_update_check(&mut self, manual: bool) {
+        let Some(proxy) = self.proxy.clone() else { return };
+        self.store.last_update_check = chrono::Utc::now().timestamp();
+        self.store.save();
+        std::thread::spawn(move || {
+            let msg = match crate::update::check() {
+                Ok(Some(r)) => UpdateMsg::Found(r),
+                Ok(None) => UpdateMsg::Latest,
+                Err(e) => UpdateMsg::Failed(format!("{e:#}")),
+            };
+            let _ = proxy.send_event(UserEvent::Update(msg, manual));
+        });
+    }
+
+    /// The daily check at startup, when it's on.
+    pub fn maybe_check_updates(&mut self) {
+        let day = 24 * 60 * 60;
+        if self.cfg.updates.auto_check && chrono::Utc::now().timestamp() - self.store.last_update_check > day {
+            self.start_update_check(false);
+        }
+    }
+
+    fn update_result(&mut self, el: &ActiveEventLoop, msg: UpdateMsg, manual: bool) {
+        let status = match &msg {
+            UpdateMsg::Latest => format!("You have the latest version ({}).", env!("CARGO_PKG_VERSION")),
+            UpdateMsg::Found(r) => format!("Version {} is available.", r.version.trim_start_matches('v')),
+            UpdateMsg::Failed(e) => format!("Couldn't check: {e}"),
+        };
+        if let Some(s) = self.settings.as_mut() {
+            s.view.update_status = status.clone();
+            s.view.update_ready = matches!(msg, UpdateMsg::Found(_));
+            s.window.request_redraw();
+        }
+        match msg {
+            UpdateMsg::Found(r) => {
+                if self.cfg.updates.auto_install && crate::update::can_self_install() {
+                    self.install_update(el, r);
+                } else {
+                    let how = if crate::update::can_self_install() {
+                        "Open Settings > General and click Update now."
+                    } else {
+                        "Download it from the releases page."
+                    };
+                    self.report(&format!(
+                        "{} {} is available. {how}",
+                        brand::NAME,
+                        r.version.trim_start_matches('v')
+                    ));
+                    self.found_update = Some(r);
+                }
+            }
+            _ if manual && self.settings.is_none() => self.report(&status),
+            _ => {}
+        }
+    }
+
+    /// Download and run the new installer, then quit so it can replace us.
+    fn install_update(&mut self, el: &ActiveEventLoop, r: crate::update::Release) {
+        if !crate::update::can_self_install() {
+            output::open_url(&r.page);
+            return;
+        }
+        if let Some(s) = self.settings.as_mut() {
+            s.view.update_status = format!("Downloading {}...", r.version.trim_start_matches('v'));
+            s.window.request_redraw();
+        }
+        // The download can take a while: do it on a helper thread, and quit once
+        // the installer has started so it can replace this exe.
+        let _ = el;
+        let Some(proxy) = self.proxy.clone() else { return };
+        std::thread::spawn(move || {
+            let res = crate::update::install(&r).map_err(|e| format!("{e:#}"));
+            let _ = proxy.send_event(UserEvent::UpdateStarted(res));
+        });
+    }
+}
+
+impl std::fmt::Debug for UpdateMsg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            UpdateMsg::Latest => "Latest",
+            UpdateMsg::Found(_) => "Found",
+            UpdateMsg::Failed(_) => "Failed",
+        })
     }
 }

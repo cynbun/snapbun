@@ -15,6 +15,7 @@ pub struct Config {
     pub save: Save,
     pub history: History,
     pub record: Record,
+    pub updates: Updates,
     pub look: Look,
     pub picker: Picker,
 }
@@ -127,6 +128,25 @@ impl Default for Save {
             save_on_copy: false,
             copy_on_save: false,
             enter_action: "copy".into(),
+        }
+    }
+}
+
+/// Updates from the GitHub releases page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// Look for a new version once a day (only tells you; installs nothing).
+    pub auto_check: bool,
+    /// Download and install new versions without asking. Off by default.
+    pub auto_install: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Updates {
+            auto_check: true,
+            auto_install: false,
         }
     }
 }

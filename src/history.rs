@@ -18,9 +18,9 @@ fn thumb_path(shot: &Path) -> PathBuf {
     thumbs_dir().join(shot.file_name().unwrap_or_default())
 }
 
-/// Thumbnail size used in the tray menu.
-pub const THUMB_W: u32 = 48;
-pub const THUMB_H: u32 = 32;
+/// Thumbnail size used in the history panel.
+pub const THUMB_W: u32 = 144;
+pub const THUMB_H: u32 = 90;
 
 /// Shrinks an image to fit THUMB_W x THUMB_H (box average), centred on a
 /// transparent canvas so every menu row lines up.
@@ -185,4 +185,37 @@ mod tests {
         let mid = ((THUMB_H / 2 * THUMB_W + THUMB_W / 2) * 4) as usize;
         assert_eq!(&t[mid..mid + 4], &[200, 200, 200, 255]);
     }
+}
+
+/// Makes thumbnails for shots that don't have one yet (older shots, or a
+/// size change). Slow-ish for big screenshots, so call it off the UI thread.
+pub fn fill_missing_thumbs() {
+    let _ = std::fs::create_dir_all(thumbs_dir());
+    for (path, _) in entries().into_iter().take(40) {
+        let tp = thumb_path(&path);
+        let ok = std::fs::read(&tp)
+            .ok()
+            .and_then(|b| crate::output::decode_png(&b).ok())
+            .is_some_and(|(w, h, _)| w == THUMB_W && h == THUMB_H);
+        if ok {
+            continue;
+        }
+        if let Some((w, h, rgba)) = std::fs::read(&path).ok().and_then(|b| crate::output::decode_png(&b).ok()) {
+            let _ = crate::output::write_png(&tp, THUMB_W, THUMB_H, &thumbnail(w, h, &rgba));
+        }
+    }
+}
+
+/// Image size of a history PNG, read from its header only.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn png_size(path: &Path) -> Option<(u32, u32)> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 24];
+    std::io::Read::read_exact(&mut f, &mut head).ok()?;
+    (&head[1..4] == b"PNG").then(|| {
+        (
+            u32::from_be_bytes([head[16], head[17], head[18], head[19]]),
+            u32::from_be_bytes([head[20], head[21], head[22], head[23]]),
+        )
+    })
 }

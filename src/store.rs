@@ -19,6 +19,8 @@ pub struct Store {
     pub tool: String,
     pub width: f32,
     pub filled: bool,
+    /// When updates were last checked (Unix seconds), for the daily check.
+    pub last_update_check: i64,
 }
 
 impl Default for Store {
@@ -31,6 +33,7 @@ impl Default for Store {
             tool: String::new(),
             width: 4.0,
             filled: false,
+            last_update_check: 0,
         }
     }
 }

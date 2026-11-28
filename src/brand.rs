@@ -17,3 +17,6 @@ pub const TAGLINE: &str = "Quick screenshots, scribbles and colour picks.";
 
 /// Prefix for saved screenshot files.
 pub const FILE_PREFIX: &str = "snapbun";
+
+/// GitHub repo ("owner/name") that update checks look at for new releases.
+pub const REPO: &str = "cynbun/snapbun";

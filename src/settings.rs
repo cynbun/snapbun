@@ -71,6 +71,8 @@ enum Tg {
     HistoryOn,
     UpperHex,
     Audio,
+    AutoCheck,
+    AutoInstall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,6 +109,8 @@ enum Bt {
     OpenData,
     ResetAll,
     FreePrintScreen,
+    CheckUpdates,
+    InstallUpdate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -132,6 +136,10 @@ pub enum Out {
     },
     /// Clear the colour picker history (it lives in the store, which the app owns).
     ClearPicked,
+    /// Look for a new version now.
+    CheckUpdates,
+    /// Download and install the new version that was found.
+    InstallUpdate,
 }
 
 const DIMS: [&str; 6] = [
@@ -203,6 +211,10 @@ pub struct Settings {
     pub capturing: Option<Hk>,
     /// Messages under hotkey fields (e.g. "taken by Lightshot").
     pub hotkey_notes: HashMap<Hk, String>,
+    /// Update status line, set by the app ("You have the latest version", ...).
+    pub update_status: String,
+    /// A newer version was found and can be installed from here.
+    pub update_ready: bool,
     flips: HashMap<Tg, Instant>,
     armed: Option<(Bt, Instant)>,
     note: Option<(String, Instant)>,
@@ -347,6 +359,8 @@ impl Settings {
             dragging: None,
             capturing: None,
             hotkey_notes: HashMap::new(),
+            update_status: format!("You have version {}.", env!("CARGO_PKG_VERSION")),
+            update_ready: false,
             flips: HashMap::new(),
             armed: None,
             note: None,
@@ -569,6 +583,8 @@ impl Settings {
             Tg::HistoryOn => c.history.enabled = !c.history.enabled,
             Tg::UpperHex => c.picker.uppercase_hex = !c.picker.uppercase_hex,
             Tg::Audio => c.record.audio = !c.record.audio,
+            Tg::AutoCheck => c.updates.auto_check = !c.updates.auto_check,
+            Tg::AutoInstall => c.updates.auto_install = !c.updates.auto_install,
         }
         Out::Changed { hotkeys: false }
     }
@@ -584,6 +600,8 @@ impl Settings {
             Tg::HistoryOn => c.history.enabled,
             Tg::UpperHex => c.picker.uppercase_hex,
             Tg::Audio => c.record.audio,
+            Tg::AutoCheck => c.updates.auto_check,
+            Tg::AutoInstall => c.updates.auto_install,
         }
     }
 
@@ -739,6 +757,11 @@ impl Settings {
                     return Out::Changed { hotkeys: true };
                 }
             }
+            Bt::CheckUpdates => {
+                self.update_status = "Checking...".into();
+                return Out::CheckUpdates;
+            }
+            Bt::InstallUpdate => return Out::InstallUpdate,
             Bt::FreePrintScreen => {
                 if crate::platform::release_printscreen() {
                     self.flash("Done. Windows may need you to sign out and back in before Print Screen is free.");
@@ -1344,6 +1367,18 @@ impl Settings {
             "Selection outline, highlights and switches",
         );
         self.accents_at(c);
+        self.section(l, y, "Updates");
+        let status = self.update_status.clone();
+        let c = self.card(l, r, y, &format!("{} {}", brand::NAME, env!("CARGO_PKG_VERSION")), &status);
+        let cy = c.top() + c.height() / 2.0;
+        let x = self.button_at(c.right() - 20.0 * self.ui, cy, "Check for updates", Bt::CheckUpdates);
+        if self.update_ready {
+            self.button_at(x - 8.0 * self.ui, cy, "Update now", Bt::InstallUpdate);
+        }
+        let c = self.card(l, r, y, "Check automatically", "Once a day; only tells you when there is a new version");
+        self.toggle_at(c, Tg::AutoCheck);
+        let c = self.card(l, r, y, "Install updates automatically", "Download and install new versions without asking");
+        self.toggle_at(c, Tg::AutoInstall);
     }
 
     fn accents_at(&mut self, card: Rect) {

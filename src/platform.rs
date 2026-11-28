@@ -441,3 +441,35 @@ pub fn exclude_from_capture(window: &winit::window::Window) {
     #[cfg(not(windows))]
     let _ = window;
 }
+
+/// Lets pop-up menus (the tray menu) follow the Windows dark/light app theme.
+/// Windows only does that for apps that opt in through uxtheme's
+/// SetPreferredAppMode (ordinal 135, "allow dark"); then FlushMenuThemes (136).
+pub fn follow_system_menu_theme() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        let name: Vec<u16> = "uxtheme.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        let lib = LoadLibraryW(name.as_ptr());
+        if lib.is_null() {
+            return;
+        }
+        if let Some(f) = GetProcAddress(lib, 135usize as *const u8) {
+            let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+            set_mode(1); // AllowDark: follow the system setting
+        }
+        if let Some(f) = GetProcAddress(lib, 136usize as *const u8) {
+            let flush: unsafe extern "system" fn() = std::mem::transmute(f);
+            flush();
+        }
+    }
+}
+
+/// Closes an open pop-up menu (the tray menu), so a hotkey pressed while it
+/// is open works right away instead of after the menu is dismissed.
+pub fn close_open_menu() {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::EndMenu();
+    }
+}

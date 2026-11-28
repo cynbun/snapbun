@@ -67,6 +67,9 @@ Root: HKCU; Subkey: "Control Panel\Keyboard"; ValueType: dword; ValueName: "Prin
 ; install, whether or not the app is started at the end.
 Filename: "{app}\{#AppExe}"; Parameters: "__set-save-folder ""{code:SaveFolderArg}"""; Flags: runhidden waituntilterminated; Check: SaveFolderNeedsWriting; StatusMsg: "Saving the screenshot folder..."
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait postinstall skipifsilent
+; A silent install is the app updating itself (see src/update.rs). The app
+; closed itself to make room, so start the new version.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM {#AppExe} /F"; Flags: runhidden; RunOnceId: "StopApp"
@@ -155,6 +158,39 @@ begin
   Delete(Path, P, Length(Dir) + 1);
   Path := Copy(Path, 2, Length(Path) - 2);
   RegWriteExpandStringValue(HKCU, EnvKey, 'Path', Path);
+end;
+
+// A running exe can't be opened for writing, so this tells us whether the
+// old version is still running.
+function AppExeInUse: Boolean;
+var
+  F: TFileStream;
+begin
+  Result := False;
+  if not FileExists(ExpandConstant('{app}\{#AppExe}')) then exit;
+  try
+    F := TFileStream.Create(ExpandConstant('{app}\{#AppExe}'), fmOpenReadWrite or fmShareExclusive);
+    F.Free;
+  except
+    Result := True;
+  end;
+end;
+
+// On a self-update the app starts this setup and then quits. Give it up to
+// 15 seconds to finish quitting before files get replaced. If it's still
+// running after that, CloseApplications takes over.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  if not WizardSilent then exit;
+  I := 0;
+  while AppExeInUse and (I < 60) do
+  begin
+    Sleep(250);
+    I := I + 1;
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

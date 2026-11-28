@@ -9,6 +9,7 @@ mod color;
 mod config;
 mod font;
 mod history;
+mod histwin;
 mod icons;
 mod ipc;
 mod keys;
@@ -27,6 +28,7 @@ mod shapes;
 mod store;
 #[cfg(windows)]
 mod tray;
+mod update;
 
 use app::{App, Job, Leftover};
 use config::Config;
@@ -95,6 +97,8 @@ fn main() {
     if !cmd.is_empty() {
         platform::attach_console();
     }
+    // Pop-up menus (the tray menu) follow the Windows dark/light app theme.
+    platform::follow_system_menu_theme();
     let code = match cmd {
         "" | "daemon" | "run" => run_daemon(),
         "capture" | "shot" => run_once(Job::Capture),
@@ -304,6 +308,9 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
     let mut app = App::new(cfg.clone(), None);
     app.set_proxy(el.create_proxy());
     let problems = app.register_hotkeys(&el.create_proxy());
+    // Thumbnails for shots copied before the history panel existed.
+    std::thread::spawn(history::fill_missing_thumbs);
+    app.maybe_check_updates();
     {
         let proxy = el.create_proxy();
         ipc::serve(move |cmd| {

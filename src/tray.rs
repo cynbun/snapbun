@@ -9,6 +9,8 @@ use tray_icon::menu::{
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
 pub enum Cmd {
+    CheckUpdates,
+    HistoryPanel,
     Capture,
     Pick,
     Full,
@@ -23,8 +25,7 @@ pub enum Cmd {
 pub struct Tray {
     _icon: TrayIcon,
     autostart: CheckMenuItem,
-    /// Recent screenshots and picked colours; click one to copy it again.
-    shots: Submenu,
+    /// Picked colours; click one to copy it again.
     colors: Submenu,
 }
 
@@ -37,7 +38,6 @@ impl Tray {
             None => text.to_string(),
         };
         let menu = Menu::new();
-        let shots = Submenu::new("Clipboard history", true);
         let colors = Submenu::new("Picked colours", true);
         let item = |id: &str, text: String| MenuItem::with_id(id, text, true, None);
         let autostart =
@@ -47,12 +47,13 @@ impl Tray {
             &item("pick", label("Pick a colour", Job::Pick)),
             &item("full", label("Copy the whole screen", Job::FullToClipboard)),
             &PredefinedMenuItem::separator(),
-            &shots,
+            &item("histwin", "Clipboard history...".into()),
             &colors,
             &PredefinedMenuItem::separator(),
             &item("folder", "Open screenshots folder".into()),
             &PredefinedMenuItem::separator(),
             &item("settings", "Settings...".into()),
+            &item("updates", "Check for updates".into()),
             &item("reload", "Reload settings".into()),
             &autostart,
             &PredefinedMenuItem::separator(),
@@ -73,7 +74,6 @@ impl Tray {
         Ok(Tray {
             _icon: tray,
             autostart,
-            shots,
             colors,
         })
     }
@@ -89,6 +89,8 @@ impl Tray {
             "reload" => Cmd::Reload,
             "autostart" => Cmd::Autostart,
             "quit" => Cmd::Quit,
+            "histwin" => Cmd::HistoryPanel,
+            "updates" => Cmd::CheckUpdates,
             _ => return None,
         })
     }
@@ -116,33 +118,9 @@ fn swatch(c: crate::color::Rgb) -> Option<MenuIcon> {
 }
 
 impl Tray {
-    /// Refill the history and colour submenus (newest first).
-    pub fn refresh(
-        &self,
-        shots: &[crate::history::Recent],
-        colors: &[crate::color::Rgb],
-        upper_hex: bool,
-    ) {
-        while self.shots.remove_at(0).is_some() {}
+    /// Refill the colour submenu (newest first).
+    pub fn refresh(&self, colors: &[crate::color::Rgb], upper_hex: bool) {
         while self.colors.remove_at(0).is_some() {}
-        if shots.is_empty() {
-            let _ = self
-                .shots
-                .append(&MenuItem::new("Nothing copied yet", false, None));
-        }
-        for s in shots {
-            let icon = s.thumb.clone().and_then(|t| {
-                MenuIcon::from_rgba(t, crate::history::THUMB_W, crate::history::THUMB_H).ok()
-            });
-            let id = format!("hist:{}", s.path.display());
-            let _ = self
-                .shots
-                .append(&IconMenuItem::with_id(id, &s.label, true, icon, None));
-        }
-        let _ = self.shots.append(&PredefinedMenuItem::separator());
-        let _ = self
-            .shots
-            .append(&MenuItem::with_id("history", "Open the folder", true, None));
         if colors.is_empty() {
             let _ = self
                 .colors
