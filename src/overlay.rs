@@ -603,7 +603,7 @@ impl Overlay {
         }
         v.push(Btn::Dropper);
         v.push(Btn::Settings);
-        v.extend([Btn::Undo, Btn::Redo, Btn::Copy, Btn::Save, Btn::Close]);
+        v.extend([Btn::Undo, Btn::Redo, Btn::Copy, Btn::Save]);
         v
     }
 
@@ -613,17 +613,22 @@ impl Overlay {
     /// there is no room outside the selection (a full-screen capture), they
     /// move inside it instead of off the screen.
     fn toolbar(&self) -> Option<(Rect, Vec<(Btn, Rect)>)> {
-        let (bar, rec, out) = self.bars()?;
-        let _ = rec;
+        let (bar, _, out) = self.bars()?;
         Some((bar, out))
     }
 
-    /// The small record bar (GIF / video) above the selection.
-    fn recbar_rect(&self) -> Option<Rect> {
-        self.bars().map(|(_, r, _)| r)
+    /// The small pills above the selection: record (GIF / video), then close.
+    fn top_bars(&self) -> Vec<Rect> {
+        self.bars().map(|(_, t, _)| t).unwrap_or_default()
     }
 
-    fn bars(&self) -> Option<(Rect, Rect, Vec<(Btn, Rect)>)> {
+    /// The record pill, for tests.
+    #[cfg(test)]
+    fn recbar_rect(&self) -> Option<Rect> {
+        self.top_bars().first().copied()
+    }
+
+    fn bars(&self) -> Option<(Rect, Vec<Rect>, Vec<(Btn, Rect)>)> {
         let sel = self.sel?;
         if matches!(self.drag, Drag::Select { .. }) || self.mode == Mode::Pick {
             return None;
@@ -673,29 +678,38 @@ impl Overlay {
             cx += bs + gap;
         }
 
-        // Record bar: above the top-right corner, else inside it.
+        // Top-right: the record pill, then the close button in a pill of its
+        // own at the very right. Above the selection, else inside its top edge.
         let rw = 2.0 * bs + gap + pad * 2.0;
-        let rx = fit_x(sel.right() - rw, rw);
-        let mut ry = if sel.top() - margin - h >= mon.top() + margin {
+        let cw = bs + pad * 2.0;
+        let split = 6.0 * u;
+        let total = rw + split + cw;
+        let tx = fit_x(sel.right() - total, total);
+        let mut ty = if sel.top() - margin - h >= mon.top() + margin {
             sel.top() - margin - h
         } else {
             (sel.top() + margin).min(mon.bottom() - h - margin)
         };
         // Never on top of the main bar (tiny selections, or both inside).
-        if ry < bar.bottom() && ry + h > bar.top() && rx < bar.right() && rx + rw > bar.left() {
-            ry = if bar.top() - h - gap >= mon.top() {
+        if ty < bar.bottom() && ty + h > bar.top() && tx < bar.right() && tx + total > bar.left() {
+            ty = if bar.top() - h - gap >= mon.top() {
                 bar.top() - h - gap
             } else {
                 bar.bottom() + gap
             };
         }
-        let rec = Rect::from_xywh(rx, ry, rw, h)?;
-        out.push((Btn::RecGif, Rect::from_xywh(rx + pad, ry + pad, bs, bs)?));
+        let rec = Rect::from_xywh(tx, ty, rw, h)?;
+        let close = Rect::from_xywh(tx + rw + split, ty, cw, h)?;
+        out.push((Btn::RecGif, Rect::from_xywh(tx + pad, ty + pad, bs, bs)?));
         out.push((
             Btn::RecVideo,
-            Rect::from_xywh(rx + pad + bs + gap, ry + pad, bs, bs)?,
+            Rect::from_xywh(tx + pad + bs + gap, ty + pad, bs, bs)?,
         ));
-        Some((bar, rec, out))
+        out.push((
+            Btn::Close,
+            Rect::from_xywh(close.left() + pad, ty + pad, bs, bs)?,
+        ));
+        Some((bar, vec![rec, close], out))
     }
 
     fn panel(&self) -> Option<PanelLayout> {
@@ -1484,7 +1498,7 @@ impl Overlay {
             || self
                 .toolbar()
                 .is_some_and(|(bar, _)| rect_contains(&bar, p))
-            || self.recbar_rect().is_some_and(|r| rect_contains(&r, p))
+            || self.top_bars().iter().any(|r| rect_contains(r, p))
         {
             return if self.hover.is_some() {
                 C::Pointer
@@ -1721,7 +1735,7 @@ impl Overlay {
             return Outcome::Continue;
         }
         if let Some((bar, btns)) = self.toolbar()
-            && (rect_contains(&bar, p) || self.recbar_rect().is_some_and(|r| rect_contains(&r, p)))
+            && (rect_contains(&bar, p) || self.top_bars().iter().any(|r| rect_contains(r, p)))
         {
             if right {
                 return Outcome::Continue;
@@ -2109,7 +2123,7 @@ impl Overlay {
         if let Some((bar, _)) = self.toolbar() {
             v.extend(inflate(bar, 160.0 * u, 60.0 * u, 160.0 * u, 60.0 * u));
         }
-        if let Some(r) = self.recbar_rect() {
+        for r in self.top_bars() {
             // Room for its tooltip below it as well.
             v.extend(inflate(r, 160.0 * u, 60.0 * u, 160.0 * u, 60.0 * u));
         }
@@ -2557,7 +2571,7 @@ impl Overlay {
             9.0 * u,
             with_alpha(UI_BG, appear),
         );
-        if let Some(rb) = self.recbar_rect() {
+        for rb in self.top_bars() {
             fill_rrect(
                 self.xf,
                 &mut self.frame,
@@ -2699,11 +2713,11 @@ impl Overlay {
                 .clamp(2.0, (self.full_w as f32 - w - 2.0).max(2.0));
             // Record-bar buttons get their tooltip below that bar; the main bar's
             // go above it (or below when there is no room).
-            let own = if matches!(b, Btn::RecGif | Btn::RecVideo) {
-                self.recbar_rect().unwrap_or(bar)
-            } else {
-                bar
-            };
+            let own = self
+                .top_bars()
+                .into_iter()
+                .find(|t| rect_contains(t, (r.left() + 1.0, r.top() + 1.0)))
+                .unwrap_or(bar);
             let mut y = own.top() - h - 6.0 * u;
             if y < 2.0 || own != bar {
                 y = own.bottom() + 6.0 * u;
@@ -3940,8 +3954,20 @@ mod bar_tests {
         o.mouse_down(false);
         o.mouse_move((700.0, 500.0));
         o.mouse_up();
-        let rec = o.recbar_rect().unwrap();
+        let tops = o.top_bars();
+        let (rec, close) = (tops[0], tops[1]);
         assert!(rec.bottom() <= 300.0, "above the selection: {rec:?}");
-        assert!((rec.right() - 700.0).abs() < 1.0, "right-aligned: {rec:?}");
+        // Close is its own pill, right-most, flush with the selection's edge.
+        assert!(
+            (close.right() - 700.0).abs() < 1.0,
+            "close right-aligned: {close:?}"
+        );
+        assert!(
+            rec.right() < close.left(),
+            "separate pills: {rec:?} {close:?}"
+        );
+        let (_, btns) = o.toolbar().unwrap();
+        let c = btns.iter().find(|(b, _)| *b == Btn::Close).unwrap().1;
+        assert!(c.left() >= close.left() && c.right() <= close.right());
     }
 }
