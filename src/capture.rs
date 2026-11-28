@@ -44,8 +44,18 @@ mod platform {
         }
     }
 
-    /// Any rectangle of the screen, in screen pixels.
+    /// Any rectangle of the screen, in screen pixels (including layered windows).
     pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
+        grab_with(x, y, w, h, SRCCOPY | CAPTUREBLT)
+    }
+
+    /// Same without CAPTUREBLT, for frequent small grabs: CAPTUREBLT makes the
+    /// mouse cursor flicker when used many times a second.
+    pub fn grab_plain(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
+        grab_with(x, y, w, h, SRCCOPY)
+    }
+
+    fn grab_with(x: i32, y: i32, w: i32, h: i32, rop: ROP_CODE) -> Result<Shot> {
         unsafe {
             if w <= 0 || h <= 0 {
                 bail!("no screen to capture");
@@ -57,7 +67,7 @@ mod platform {
             let mem = CreateCompatibleDC(screen);
             let bmp = CreateCompatibleBitmap(screen, w, h);
             let old = SelectObject(mem, bmp as _);
-            let ok = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
+            let ok = BitBlt(mem, 0, 0, w, h, screen, x, y, rop);
 
             let mut info: BITMAPINFO = std::mem::zeroed();
             info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -407,13 +417,13 @@ pub fn to_record_area(x: i32, y: i32, w: u32, h: u32) -> crate::record::Area {
     crate::record::Area { x, y, w, h }
 }
 
-/// A small piece of the live screen (Windows), for the live colour picker.
-#[cfg(windows)]
-pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
-    platform::grab(x, y, w, h)
-}
-
 #[cfg(windows)]
 pub fn virtual_screen() -> (i32, i32, i32, i32) {
     platform::virtual_screen()
+}
+
+/// Small, frequent grabs (live colour picker) without cursor flicker.
+#[cfg(windows)]
+pub fn grab_plain(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
+    platform::grab_plain(x, y, w, h)
 }

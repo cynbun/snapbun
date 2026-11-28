@@ -37,7 +37,7 @@ pub struct LivePick {
     pub loupe: Rc<Window>,
     _l_ctx: softbuffer::Context<Rc<Window>>,
     l_surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
-    origin: (i32, i32),
+
     desk: (i32, i32, i32, i32),
     cursor: (i32, i32),
     mods: ModifiersState,
@@ -120,12 +120,14 @@ impl LivePick {
                     .with_active(false)
                     .with_window_level(WindowLevel::AlwaysOnTop)
                     .with_skip_taskbar(true)
-                    .with_inner_size(winit::dpi::LogicalSize::new(156.0, 196.0)),
+                    .with_inner_size(winit::dpi::LogicalSize::new(156.0, 222.0)),
             )
             .ok()?,
         );
         crate::platform::no_window_transitions(&loupe);
         crate::platform::exclude_from_capture(&loupe);
+        // The magnifier never takes the mouse; clicks and moves go to the catcher.
+        let _ = loupe.set_cursor_hittest(false);
         let c_ctx = softbuffer::Context::new(catcher.clone()).ok()?;
         let c_surface = softbuffer::Surface::new(&c_ctx, catcher.clone()).ok()?;
         let l_ctx = softbuffer::Context::new(loupe.clone()).ok()?;
@@ -137,7 +139,7 @@ impl LivePick {
             loupe,
             _l_ctx: l_ctx,
             l_surface,
-            origin: (desk.0, desk.1),
+
             desk,
             cursor: cursor_pos(),
             mods: ModifiersState::empty(),
@@ -179,7 +181,7 @@ impl LivePick {
         if self.copied.is_none() {
             let half = CELLS / 2;
             if let Ok(shot) =
-                crate::capture::grab(self.cursor.0 - half, self.cursor.1 - half, CELLS, CELLS)
+                crate::capture::grab_plain(self.cursor.0 - half, self.cursor.1 - half, CELLS, CELLS)
             {
                 for (i, px) in shot
                     .rgba
@@ -338,8 +340,10 @@ impl LivePick {
         self.mods = m;
     }
 
-    pub fn mouse_move(&mut self, p: (f64, f64)) {
-        self.cursor = (self.origin.0 + p.0 as i32, self.origin.1 + p.1 as i32);
+    pub fn mouse_move(&mut self, _p: (f64, f64)) {
+        // Ask Windows directly: client coordinates go wrong if the window was
+        // moved or rescaled by a monitor with different scaling.
+        self.cursor = cursor_pos();
         self.refresh();
     }
 
@@ -405,6 +409,11 @@ impl LivePick {
         self.cursor = (x, y);
         self.refresh();
         PickOut::Nothing
+    }
+
+    /// Position and size the catcher must keep (the whole desktop).
+    pub fn desk(&self) -> (i32, i32, i32, i32) {
+        self.desk
     }
 
     pub fn owns(&self, id: winit::window::WindowId) -> bool {

@@ -155,8 +155,27 @@ fn platform_dialog(default: &Path) -> Result<Option<PathBuf>> {
 
 /// Opens a folder or file with the system handler.
 pub fn open_path(path: &Path) {
+    // ShellExecute is what Explorer itself uses for "open"; starting explorer.exe
+    // with a path can fail with "location is not available" on some setups.
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    unsafe {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &str| {
+            s.encode_utf16()
+                .chain(std::iter::once(0))
+                .collect::<Vec<u16>>()
+        };
+        let (verb, file) = (wide("open"), wide(&path.display().to_string()));
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(path).spawn();
     #[cfg(target_os = "macos")]

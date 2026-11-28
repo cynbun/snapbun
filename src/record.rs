@@ -2290,7 +2290,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "records the screen"]
-    #[cfg(windows)]
     fn record_mp4_at_60fps() {
         let opts = Options {
             fps: 60,
@@ -2304,6 +2303,7 @@ mod tests {
         assert!(d.frames >= 110, "only {} frames at 60 fps", d.frames);
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "records the screen"]
     fn record_mp4() {

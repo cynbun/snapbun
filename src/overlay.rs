@@ -304,6 +304,9 @@ pub struct Overlay {
     /// Window under the cursor before anything is selected, and the one last drawn.
     hover_win: Option<Rect>,
     hover_win_drawn: Option<Rect>,
+    /// Window under the cursor and since when, before it gets highlighted.
+    win_candidate: Option<Rect>,
+    win_since: Instant,
     /// Toolbar highlight slides from this button rect to the new tool.
     tool_anim: Option<(Rect, Instant)>,
     /// The sliders changed a setting that should be written back.
@@ -460,6 +463,8 @@ impl Overlay {
             windows: vec![],
             hover_win: None,
             hover_win_drawn: None,
+            win_candidate: None,
+            win_since: now,
             tool_anim: None,
             cfg_changed: false,
             cfg,
@@ -1195,6 +1200,7 @@ impl Overlay {
                     _ => None,
                 };
                 self.eyedrop = false;
+                self.reopen_panel = false;
             }
             Btn::Color => {
                 self.panel_open = !self.panel_open;
@@ -1202,7 +1208,10 @@ impl Overlay {
                 self.panel_at = Instant::now();
             }
             Btn::Fill => self.filled = !self.filled,
-            Btn::Dropper => self.eyedrop = !self.eyedrop,
+            Btn::Dropper => {
+                self.eyedrop = !self.eyedrop;
+                self.reopen_panel = false;
+            }
             Btn::Undo => self.undo(),
             Btn::Redo => self.redo(),
             Btn::Copy => return self.finish(Outcome::Copy),
@@ -1608,10 +1617,16 @@ impl Overlay {
             return Outcome::Continue;
         }
         if self.mode == Mode::Capture && self.sel.is_none() && self.drag == Drag::None {
+            // The window under the cursor only lights up after 2 seconds on it,
+            // so it doesn't get in the way while aiming for a selection.
             let w = self.window_at(p);
-            if w != self.hover_win {
-                self.hover_win = w;
-                self.dirty = true;
+            if w != self.win_candidate {
+                self.win_candidate = w;
+                self.win_since = Instant::now();
+                if self.hover_win.is_some() {
+                    self.hover_win = None;
+                    self.dirty = true;
+                }
             }
         }
         match self.drag {
@@ -2015,6 +2030,7 @@ impl Overlay {
                 self.settings_open = false;
             } else if self.eyedrop {
                 self.eyedrop = false;
+                self.reopen_panel = false;
                 if std::mem::take(&mut self.reopen_panel) {
                     self.panel_open = true;
                 }
@@ -2074,6 +2090,7 @@ impl Overlay {
         }
         if is(&self.keys.dropper) {
             self.eyedrop = !self.eyedrop;
+            self.reopen_panel = false;
             self.dirty = true;
             return Outcome::Continue;
         }
@@ -2212,6 +2229,14 @@ impl Overlay {
 
     pub fn render(&mut self) {
         let now = Instant::now();
+        if self.sel.is_none()
+            && self.drag == Drag::None
+            && self.win_candidate.is_some()
+            && self.hover_win != self.win_candidate
+            && self.win_since.elapsed() >= HOVER_DELAY
+        {
+            self.hover_win = self.win_candidate;
+        }
         // No opening or closing effect; things just appear and go.
         let fade = 1.0;
 
@@ -2359,6 +2384,13 @@ impl Overlay {
         let anim = self.anim();
         let o = self.opened;
         // No opening effect: the overlay appears as-is, instantly.
+        if self.sel.is_none()
+            && self.win_candidate.is_some()
+            && self.hover_win != self.win_candidate
+        {
+            let at = self.win_since + HOVER_DELAY;
+            spans.push((at, at));
+        }
         if anim && let Some((_, t)) = self.sel_anim {
             spans.push((t, ms(t, SEL_ANIM_MS)));
         }
@@ -3871,7 +3903,8 @@ mod click_tests {
     fn left_click_takes_topmost_window() {
         let mut o = overlay();
         o.mouse_move((60.0, 50.0));
-        assert!(o.hover_win.is_some());
+        // Not highlighted yet (that waits 2 s), but a click still takes the window.
+        assert!(o.win_candidate.is_some() && o.hover_win.is_none());
         o.mouse_down(false);
         o.mouse_up();
         let s = o.sel.unwrap();
@@ -4082,3 +4115,6 @@ mod panel_dropper_tests {
         o.render();
     }
 }
+
+/// How long the cursor rests on a window before it gets highlighted.
+const HOVER_DELAY: Duration = Duration::from_secs(2);

@@ -40,6 +40,10 @@ pub enum UserEvent {
     RecTick,
     /// Time to check whether the corner notice should go.
     NoticeTick,
+    /// A message from a helper thread, shown as a corner notice.
+    Notice(String),
+    /// A screenshot was added to the clipboard history.
+    HistoryChanged,
     /// Live colour picker refresh.
     #[cfg_attr(not(windows), allow(dead_code))]
     PickTick,
@@ -87,6 +91,8 @@ pub struct App {
     pub labels: Vec<(Job, String)>,
     /// Hotkeys currently registered, so they can be swapped out live.
     registered: Vec<global_hotkey::hotkey::HotKey>,
+    /// The stop-recording hotkey, registered only while recording.
+    stop_hk: Option<global_hotkey::hotkey::HotKey>,
     settings: Option<SettingsWin>,
     rec: Option<crate::recui::RecUi>,
     /// Quiet notices waiting to be shown, and the one on screen.
@@ -115,6 +121,7 @@ impl App {
             hotkeys: vec![],
             labels: vec![],
             registered: vec![],
+            stop_hk: None,
             settings: None,
             rec: None,
             notices: vec![],
@@ -179,6 +186,9 @@ impl App {
         }
         self.hotkeys.clear();
         self.labels.clear();
+        if let Some(s) = self.stop_hk {
+            self.hotkeys.push((s.id(), Job::StopRecording));
+        }
         let h = &self.cfg.hotkeys;
         let wanted = [
             (
@@ -275,6 +285,7 @@ impl App {
     #[cfg(windows)]
     pub fn set_tray(&mut self, t: crate::tray::Tray) {
         self.tray = Some(t);
+        self.refresh_tray_lists();
     }
 
     fn run_job(&mut self, el: &ActiveEventLoop, job: Job) {
@@ -466,6 +477,7 @@ impl App {
             a.window.set_visible(false);
             self.store = std::mem::take(&mut a.overlay.store);
             self.store.save();
+            self.refresh_tray_lists();
             if let Some(c) = a.overlay.changed_config() {
                 let c = c.clone();
                 if let Err(e) = c.save() {
@@ -486,6 +498,7 @@ impl App {
             && self.notice.is_none()
             && self.notices.is_empty()
             && self.live_idle()
+            && self.settings.is_none()
         {
             el.exit();
         }
@@ -511,14 +524,23 @@ impl App {
         }
         let history = self.cfg.history.clone();
         let save_to = self.cfg.save.save_on_copy.then(|| self.cfg.save_folder());
+        let proxy = self.proxy.clone();
         let write = move |img: &Image| {
             if let Err(e) = history::record(&history, img.width, img.height, &img.rgba) {
                 eprintln!("{}: couldn't add to clipboard history: {e:#}", brand::BIN);
+            } else if let Some(p) = &proxy {
+                let _ = p.send_event(UserEvent::HistoryChanged);
             }
             if let Some(folder) = save_to
                 && let Err(e) = output::save_png(&folder, img.width, img.height, &img.rgba)
             {
-                platform::notify(brand::NAME, &format!("Couldn't save the copy: {e:#}"));
+                let msg = format!("Couldn't save the copy: {e:#}");
+                match &proxy {
+                    Some(p) => {
+                        let _ = p.send_event(UserEvent::Notice(msg));
+                    }
+                    None => platform::notify(brand::NAME, &msg),
+                }
             }
         };
         if self.oneshot.is_some() {
@@ -648,6 +670,9 @@ impl App {
     #[cfg(windows)]
     fn tray_command(&mut self, el: &ActiveEventLoop, id: &str) {
         use crate::tray::Cmd;
+        if self.copy_from_menu(id) {
+            return;
+        }
         match crate::tray::Tray::command(id) {
             Some(Cmd::Capture) => self.run_job(el, Job::Capture),
             Some(Cmd::Pick) => self.run_job(el, Job::Pick),
@@ -743,6 +768,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::RecTick => self.rec_tick(el),
             UserEvent::NoticeTick => self.notice_tick(el),
+            UserEvent::Notice(m) => self.queue_notice(&m),
+            UserEvent::HistoryChanged => self.refresh_tray_lists(),
             UserEvent::PickTick => {
                 #[cfg(windows)]
                 self.live_tick(el);
@@ -1151,7 +1178,24 @@ impl App {
     }
 
     fn close_settings(&mut self, el: &ActiveEventLoop) {
+        // A hotkey box was waiting (our hotkeys were paused): turn them back on.
+        let was_waiting = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.view.capturing.is_some());
         self.settings = None;
+        // Settings may have cleared the history or the picked colours.
+        self.refresh_tray_lists();
+        if was_waiting {
+            self.apply_hotkeys(true);
+            #[cfg(windows)]
+            if self.tray.is_some()
+                && let Ok(t) = crate::tray::Tray::new(&self.labels, platform::autostart_enabled())
+            {
+                self.tray = Some(t);
+                self.refresh_tray_lists();
+            }
+        }
         platform::trim_memory();
         if self.oneshot == Some(Job::Settings) {
             el.exit();
@@ -1282,6 +1326,7 @@ impl App {
                             crate::tray::Tray::new(&self.labels, platform::autostart_enabled())
                     {
                         self.tray = Some(t);
+                        self.refresh_tray_lists();
                     }
                 }
             }
@@ -1350,7 +1395,7 @@ impl App {
             Ok(ui) => {
                 self.rec = Some(ui);
                 // The stop key only exists while recording.
-                self.apply_hotkeys(false);
+                self.set_stop_key(true);
                 // A small timer thread wakes us a few times a second while the
                 // pill is up; nothing runs once it's gone.
                 if let Some(proxy) = self.proxy.clone() {
@@ -1394,7 +1439,7 @@ impl App {
         r.paint();
         if r.done() {
             self.rec = None;
-            self.apply_hotkeys(false);
+            self.set_stop_key(false);
             if let Some(a) = self.rec_alive.take() {
                 a.store(false, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1446,7 +1491,12 @@ impl App {
                     });
                 }
             }
-            None => eprintln!("{}: {msg}", brand::BIN),
+            None => {
+                eprintln!("{}: {msg}", brand::BIN);
+                if self.active.is_none() {
+                    self.end_oneshot(el);
+                }
+            }
         }
     }
 
@@ -1456,12 +1506,8 @@ impl App {
         }
         self.show_notices(el);
         // A one-shot run that only stayed for its message can go now.
-        if self.oneshot.is_some()
-            && self.notice.is_none()
-            && self.active.is_none()
-            && self.rec.is_none()
-        {
-            el.exit();
+        if self.active.is_none() {
+            self.end_oneshot(el);
         }
     }
 }
@@ -1525,6 +1571,7 @@ impl App {
                 self.copy_text(&text);
                 self.store.add_picked(color, self.cfg.picker.history_size);
                 self.store.save();
+                self.refresh_tray_lists();
                 // The picker shows "Copied" briefly and then closes on a tick.
             }
         }
@@ -1557,6 +1604,20 @@ impl App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 p.key(&event.logical_key)
             }
+            WindowEvent::ScaleFactorChanged {
+                mut inner_size_writer,
+                ..
+            } => {
+                // Keep covering the whole desktop when Windows rescales the window.
+                let (dx, dy, dw, dh) = p.desk();
+                let _ = inner_size_writer.request_inner_size(winit::dpi::PhysicalSize::new(
+                    dw.max(1) as u32,
+                    dh.max(1) as u32,
+                ));
+                p.catcher
+                    .set_outer_position(winit::dpi::PhysicalPosition::new(dx, dy));
+                PickOut::Nothing
+            }
             WindowEvent::CloseRequested => PickOut::Close,
             _ => PickOut::Nothing,
         };
@@ -1575,5 +1636,77 @@ impl App {
         {
             true
         }
+    }
+}
+
+impl App {
+    /// The stop-recording key is registered only while something records, so
+    /// it doesn't take that key away from other apps the rest of the time.
+    /// Only this one key is touched; the other hotkeys stay as they are.
+    fn set_stop_key(&mut self, on: bool) {
+        use global_hotkey::hotkey::HotKey;
+        let Some(manager) = self._manager.as_ref() else {
+            return;
+        };
+        if let Some(hk) = self.stop_hk.take() {
+            let _ = manager.unregister(hk);
+            self.hotkeys.retain(|(id, _)| *id != hk.id());
+        }
+        if !on {
+            return;
+        }
+        let text = self.cfg.hotkeys.stop_recording.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        match text.parse::<HotKey>() {
+            Ok(hk) if manager.register(hk).is_ok() => {
+                self.hotkeys.push((hk.id(), Job::StopRecording));
+                self.stop_hk = Some(hk);
+            }
+            _ => self.report(&format!(
+                "{text} (stop recording) is taken by another program; use the Stop button or press the record key again."
+            )),
+        }
+    }
+}
+
+impl App {
+    /// Refresh the tray's history and colour submenus.
+    pub fn refresh_tray_lists(&self) {
+        #[cfg(windows)]
+        if let Some(t) = self.tray.as_ref() {
+            let shots = history::recent(10);
+            let colors: Vec<crate::color::Rgb> =
+                self.store.picked.iter().take(10).copied().collect();
+            t.refresh(&shots, &colors, self.cfg.picker.uppercase_hex);
+        }
+    }
+
+    /// Tray menu entries made from history: "hist:<file>" copies that
+    /// screenshot again, "color:<hex>" copies the colour code.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn copy_from_menu(&mut self, id: &str) -> bool {
+        if let Some(path) = id.strip_prefix("hist:") {
+            match std::fs::read(path)
+                .ok()
+                .and_then(|b| output::decode_png(&b).ok())
+            {
+                Some((w, h, rgba)) => {
+                    if let Some(c) = self.clip.as_mut()
+                        && let Err(e) = c.set_image(w, h, &rgba)
+                    {
+                        self.report(&format!("Couldn't copy to the clipboard: {e:#}"));
+                    }
+                }
+                None => self.report("That screenshot is no longer in the history folder."),
+            }
+            return true;
+        }
+        if let Some(hex) = id.strip_prefix("color:") {
+            self.copy_text(hex);
+            return true;
+        }
+        false
     }
 }

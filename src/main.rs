@@ -19,6 +19,7 @@ mod notice;
 mod output;
 mod overlay;
 mod platform;
+mod readme_art;
 mod record;
 mod recui;
 mod settings;
@@ -119,7 +120,14 @@ fn main() {
         "__settings-preview" => {
             settings_preview(args.get(1).map(String::as_str).unwrap_or("preview"))
         }
+        "__readme-art" => match readme_art::write_all(std::path::Path::new(
+            args.get(1).map(String::as_str).unwrap_or("docs"),
+        )) {
+            Ok(()) => 0,
+            Err(e) => fail(&format!("{e:#}")),
+        },
         "__preview" => preview(args.get(1).map(String::as_str).unwrap_or("preview")),
+        "__set-save-folder" => set_save_folder(args.get(1).map(String::as_str)),
         "-h" | "--help" | "help" => {
             print!("{}", help());
             0
@@ -139,6 +147,38 @@ fn main() {
 fn fail(msg: &str) -> i32 {
     eprintln!("{}: {msg}", brand::BIN);
     1
+}
+
+/// Used by the Windows installer to store the folder picked during setup.
+/// Picking the default leaves the setting empty, so it keeps following the
+/// system's Pictures folder.
+fn set_save_folder(path: Option<&str>) -> i32 {
+    let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return fail("__set-save-folder needs a folder path");
+    };
+    let mut cfg = Config::load();
+    cfg.save.folder.clear();
+    let default = cfg.save_folder();
+    // Windows paths are case-insensitive and may come with a trailing slash.
+    let norm = |p: &std::path::Path| {
+        let s = p.to_string_lossy();
+        if cfg!(windows) {
+            s.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+        } else {
+            s.trim_end_matches('/').to_string()
+        }
+    };
+    if norm(std::path::Path::new(path)) != norm(&default) {
+        cfg.save.folder = path.to_string();
+    }
+    let folder = cfg.save_folder();
+    if let Err(e) = std::fs::create_dir_all(&folder) {
+        return fail(&format!("can't create {}: {e}", folder.display()));
+    }
+    match cfg.save() {
+        Ok(()) => 0,
+        Err(e) => fail(&format!("can't save the settings: {e:#}")),
+    }
 }
 
 fn run_once(job: Job) -> i32 {
@@ -278,9 +318,10 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
             .capture
             .to_ascii_lowercase()
             .contains("printscreen")
-            && let Some(m) = printscreen_notice() {
-                app.queue_notice(&m);
-            }
+            && let Some(m) = printscreen_notice()
+        {
+            app.queue_notice(&m);
+        }
         match tray::Tray::new(&app.labels, platform::autostart_enabled()) {
             Ok(t) => app.set_tray(t),
             Err(e) => eprintln!("{}: no tray icon: {e:#}", brand::BIN),

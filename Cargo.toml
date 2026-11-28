@@ -48,3 +48,7 @@ panic = "abort"
 
 [build-dependencies]
 embed-resource = "3.0.12"
+
+[target.'cfg(not(windows))'.dev-dependencies]
+# The GIF encoder is shared code; on Linux only its tests use it.
+gif = "0.14.2"

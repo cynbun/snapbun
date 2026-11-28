@@ -318,6 +318,11 @@ impl Config {
             h.quick_capture = "Shift+PrintScreen".into();
             return true;
         }
+        // GIF frame rates are 10, 15 or 30 now (24 was dropped).
+        if ![10, 15, 30].contains(&self.record.gif_fps) {
+            self.record.gif_fps = if self.record.gif_fps > 20 { 30 } else { 15 };
+            return true;
+        }
         false
     }
 
