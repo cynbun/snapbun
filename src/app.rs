@@ -24,11 +24,16 @@ pub enum Job {
     Capture,
     Pick,
     FullToClipboard,
+    RecordGif,
+    RecordVideo,
+    Settings,
 }
 
 #[derive(Debug)]
 pub enum UserEvent {
     Hotkey(u32),
+    /// A command handed over by another `snapbun ...` (see ipc.rs).
+    Remote(String),
     #[allow(dead_code)]
     Menu(String),
 }
@@ -71,6 +76,9 @@ pub struct App {
     hotkeys: Vec<(u32, Job)>,
     /// The key each job actually ended up on, for menus and messages.
     pub labels: Vec<(Job, String)>,
+    /// Hotkeys currently registered, so they can be swapped out live.
+    registered: Vec<global_hotkey::hotkey::HotKey>,
+    settings: Option<SettingsWin>,
     _manager: Option<global_hotkey::GlobalHotKeyManager>,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
@@ -87,6 +95,8 @@ impl App {
             active: None,
             hotkeys: vec![],
             labels: vec![],
+            registered: vec![],
+            settings: None,
             _manager: None,
             #[cfg(windows)]
             tray: None,
@@ -99,77 +109,13 @@ impl App {
     pub fn register_hotkeys(&mut self, proxy: &EventLoopProxy<UserEvent>) -> Vec<String> {
         #[cfg(not(windows))]
         use global_hotkey::GlobalHotKeyEvent;
-        use global_hotkey::{GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-        let mut problems = vec![];
+        use global_hotkey::{GlobalHotKeyManager, HotKeyState};
         let manager = match GlobalHotKeyManager::new() {
             Ok(m) => m,
-            Err(e) => {
-                problems.push(format!("Global hotkeys aren't available here ({e})."));
-                return problems;
-            }
+            Err(e) => return vec![format!("Global hotkeys aren't available here ({e}).")],
         };
-        let wanted = [
-            (
-                self.cfg.hotkeys.capture.clone(),
-                Job::Capture,
-                "screenshots",
-                "Alt+Shift+PrintScreen",
-            ),
-            (
-                self.cfg.hotkeys.pick_color.clone(),
-                Job::Pick,
-                "the colour picker",
-                "Ctrl+Shift+PrintScreen",
-            ),
-            (
-                self.cfg.hotkeys.full_to_clipboard.clone(),
-                Job::FullToClipboard,
-                "whole-screen copy",
-                "Ctrl+Alt+PrintScreen",
-            ),
-        ];
-        let blamed = crate::platform::known_conflicts();
-        for (text, job, what, fallback) in wanted {
-            if text.trim().is_empty() {
-                continue;
-            }
-            let hk = match text.parse::<HotKey>() {
-                Ok(hk) => hk,
-                Err(e) => {
-                    problems.push(format!(
-                        "\"{text}\" (for {what}) isn't a key name I know ({e})."
-                    ));
-                    continue;
-                }
-            };
-            if manager.register(hk).is_ok() {
-                self.hotkeys.push((hk.id(), job));
-                self.labels.push((job, text.clone()));
-                continue;
-            }
-            // Taken by another program: use a fallback for now rather than leaving it dead.
-            let who = if blamed.is_empty() {
-                "another program".to_string()
-            } else {
-                format!("another program (maybe {})", blamed.join(" or "))
-            };
-            match fallback
-                .parse::<HotKey>()
-                .ok()
-                .filter(|f| manager.register(*f).is_ok())
-            {
-                Some(f) => {
-                    self.hotkeys.push((f.id(), job));
-                    self.labels.push((job, fallback.to_string()));
-                    problems.push(format!(
-                        "{text} is taken by {who}, so {what} is on {fallback} for now."
-                    ));
-                }
-                None => problems.push(format!(
-                    "{text} is taken by {who}, so {what} has no hotkey."
-                )),
-            }
-        }
+        self._manager = Some(manager);
+        let problems = self.apply_hotkeys(true).into_iter().map(|(_, m)| m).collect();
         // Windows delivers hotkeys as messages on this thread, which wake the
         // event loop by themselves: they are read in about_to_wait. On Linux
         // they come from a helper thread, so that thread has to wake us.
@@ -184,7 +130,75 @@ impl App {
         }
         #[cfg(windows)]
         let _ = (proxy, HotKeyState::Pressed);
-        self._manager = Some(manager);
+        problems
+    }
+
+    /// (Re)registers every global hotkey from the current settings. With
+    /// `fallback`, a key taken by another program moves to a spare combination
+    /// (used at startup); without it, the problem is just reported (used when
+    /// the user picks a key in the settings window, so they see it right away).
+    fn apply_hotkeys(&mut self, fallback: bool) -> Vec<(Job, String)> {
+        use global_hotkey::hotkey::HotKey;
+        let Some(manager) = self._manager.as_ref() else {
+            return vec![];
+        };
+        for hk in self.registered.drain(..) {
+            let _ = manager.unregister(hk);
+        }
+        self.hotkeys.clear();
+        self.labels.clear();
+        let h = &self.cfg.hotkeys;
+        let wanted = [
+            (h.capture.clone(), Job::Capture, "screenshots", "Alt+Shift+PrintScreen"),
+            (h.pick_color.clone(), Job::Pick, "the colour picker", "Ctrl+Shift+PrintScreen"),
+            (h.full_to_clipboard.clone(), Job::FullToClipboard, "whole-screen copy", "Ctrl+Alt+PrintScreen"),
+            (h.record_gif.clone(), Job::RecordGif, "GIF recording", ""),
+            (h.record_video.clone(), Job::RecordVideo, "video recording", ""),
+        ];
+        let blamed = crate::platform::known_conflicts();
+        let who = if blamed.is_empty() {
+            "another program".to_string()
+        } else {
+            format!("another program (maybe {})", blamed.join(" or "))
+        };
+        let mut problems = vec![];
+        let mut taken: Vec<u32> = vec![];
+        for (text, job, what, spare) in wanted {
+            if text.trim().is_empty() {
+                continue;
+            }
+            let hk = match text.parse::<HotKey>() {
+                Ok(hk) => hk,
+                Err(e) => {
+                    problems.push((job, format!("\"{text}\" (for {what}) isn't a key name I know ({e}).")));
+                    continue;
+                }
+            };
+            if taken.contains(&hk.id()) {
+                problems.push((job, format!("{text} is already used for another action here.")));
+                continue;
+            }
+            if manager.register(hk).is_ok() {
+                taken.push(hk.id());
+                self.registered.push(hk);
+                self.hotkeys.push((hk.id(), job));
+                self.labels.push((job, text.clone()));
+                continue;
+            }
+            let spare_hk = (fallback && !spare.is_empty())
+                .then(|| spare.parse::<HotKey>().ok())
+                .flatten()
+                .filter(|f| manager.register(*f).is_ok());
+            match spare_hk {
+                Some(f) => {
+                    self.registered.push(f);
+                    self.hotkeys.push((f.id(), job));
+                    self.labels.push((job, spare.to_string()));
+                    problems.push((job, format!("{text} is taken by {who}, so {what} is on {spare} for now.")));
+                }
+                None => problems.push((job, format!("{text} is taken by {who}, so {what} has no hotkey."))),
+            }
+        }
         problems
     }
 
@@ -194,6 +208,10 @@ impl App {
     }
 
     fn run_job(&mut self, el: &ActiveEventLoop, job: Job) {
+        if job == Job::Settings {
+            self.open_settings(el);
+            return;
+        }
         if self.active.is_some() {
             return; // one overlay at a time
         }
@@ -527,7 +545,7 @@ impl App {
                 let _ = std::fs::create_dir_all(&d);
                 output::open_path(&d);
             }
-            Some(Cmd::Settings) => platform::open_in_editor(&crate::config::config_path()),
+            Some(Cmd::Settings) => self.open_settings(el),
             Some(Cmd::Reload) => {
                 self.cfg = Config::load();
                 platform::notify(
@@ -596,8 +614,24 @@ impl ApplicationHandler<UserEvent> for App {
         match ev {
             UserEvent::Hotkey(id) => {
                 platform::debug(&format!("hotkey {id}"));
+                // While a hotkey box in settings is waiting for keys, those keys are for it.
+                if self.settings.as_ref().is_some_and(|s| s.view.capturing.is_some()) {
+                    return;
+                }
                 if let Some((_, job)) = self.hotkeys.iter().find(|(i, _)| *i == id).copied() {
                     self.run_job(el, job);
+                }
+            }
+            UserEvent::Remote(cmd) => {
+                let job = match cmd.as_str() {
+                    "settings" => Some(Job::Settings),
+                    "capture" => Some(Job::Capture),
+                    "pick" => Some(Job::Pick),
+                    "full" => Some(Job::FullToClipboard),
+                    _ => None,
+                };
+                if let Some(j) = job {
+                    self.run_job(el, j);
                 }
             }
             UserEvent::Menu(_id) => {
@@ -608,6 +642,10 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.settings.as_ref().is_some_and(|s| s.window.id() == id) {
+            self.settings_event(el, event);
+            return;
+        }
         let Some(a) = self.active.as_mut() else {
             return;
         };
@@ -722,8 +760,16 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
+        if let Some(s) = self.settings.as_ref()
+            && s.view.animating()
+        {
+            s.window.request_redraw();
+            el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
+        }
         let Some(a) = self.active.as_mut() else {
-            el.set_control_flow(ControlFlow::Wait);
+            if !self.settings.as_ref().is_some_and(|s| s.view.animating()) {
+                el.set_control_flow(ControlFlow::Wait);
+            }
             return;
         };
         if a.overlay.finished() {
@@ -837,4 +883,244 @@ fn union(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> (u32, u32, u32, u3
     let r = (a.0 + a.2).max(b.0 + b.2);
     let bt = (a.1 + a.3).max(b.1 + b.3);
     (l, t, r - l, bt - t)
+}
+
+/// The settings window and what it draws into.
+struct SettingsWin {
+    window: Rc<Window>,
+    _context: softbuffer::Context<Rc<Window>>,
+    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    view: crate::settings::Settings,
+    shown: bool,
+}
+
+impl SettingsWin {
+    fn paint(&mut self) {
+        let size = self.window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return;
+        };
+        self.view.resize(size.width, size.height, self.window.scale_factor() as f32);
+        self.view.render();
+        if self.surface.resize(w, h).is_err() {
+            return;
+        }
+        let Ok(mut buf) = self.surface.buffer_mut() else { return };
+        for (d, s) in buf.iter_mut().zip(self.view.frame.pixels()) {
+            *d = (s.red() as u32) << 16 | (s.green() as u32) << 8 | s.blue() as u32;
+        }
+        let _ = buf.present();
+        if !self.shown {
+            self.shown = true;
+            self.window.set_visible(true);
+            self.window.focus_window();
+        }
+    }
+}
+
+impl App {
+    fn open_settings(&mut self, el: &ActiveEventLoop) {
+        if let Some(s) = self.settings.as_ref() {
+            s.window.set_minimized(false);
+            s.window.focus_window();
+            return;
+        }
+        let (iw, ih, icon) = crate::logo::rgba(32);
+        let attrs = WindowAttributes::default()
+            .with_title(format!("{} settings", brand::NAME))
+            .with_inner_size(winit::dpi::LogicalSize::new(900.0, 640.0))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(680.0, 440.0))
+            .with_visible(false)
+            .with_window_icon(winit::window::Icon::from_rgba(icon, iw, ih).ok());
+        let window = match el.create_window(attrs) {
+            Ok(w) => Rc::new(w),
+            Err(e) => {
+                self.report(&format!("Couldn't open the settings window: {e}"));
+                return;
+            }
+        };
+        let size = window.inner_size();
+        let mut view = crate::settings::Settings::new(
+            self.cfg.clone(),
+            size.width,
+            size.height,
+            window.scale_factor() as f32,
+        );
+        // Show what the hotkeys actually ended up on (e.g. after a fallback).
+        for (job, key) in &self.labels {
+            let configured = match job {
+                Job::Capture => &self.cfg.hotkeys.capture,
+                Job::Pick => &self.cfg.hotkeys.pick_color,
+                Job::FullToClipboard => &self.cfg.hotkeys.full_to_clipboard,
+                Job::RecordGif => &self.cfg.hotkeys.record_gif,
+                Job::RecordVideo => &self.cfg.hotkeys.record_video,
+                Job::Settings => continue,
+            };
+            if configured != key
+                && let Some(hk) = hk_for(*job)
+            {
+                view.hotkey_notes.insert(
+                    hk,
+                    format!(
+                        "Taken by another program, so it is on {} for now.",
+                        crate::settings::pretty_hotkey(key)
+                    ),
+                );
+            }
+        }
+        platform::dark_title_bar(&window, view.dark());
+        let Ok(context) = softbuffer::Context::new(window.clone()) else { return };
+        let Ok(surface) = softbuffer::Surface::new(&context, window.clone()) else { return };
+        let mut sw = SettingsWin { window, _context: context, surface, view, shown: false };
+        sw.paint();
+        self.settings = Some(sw);
+    }
+
+    fn close_settings(&mut self, el: &ActiveEventLoop) {
+        self.settings = None;
+        platform::trim_memory();
+        if self.oneshot == Some(Job::Settings) {
+            el.exit();
+        }
+    }
+
+    fn settings_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
+        use crate::settings::Out;
+        let Some(s) = self.settings.as_mut() else { return };
+        let waiting_before = s.view.capturing.is_some();
+        let out = match event {
+            WindowEvent::CloseRequested => {
+                self.close_settings(el);
+                return;
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                s.window.request_redraw();
+                Out::Nothing
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                s.view.modifiers(m.state());
+                Out::Nothing
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let o = s.view.mouse_move((position.x as f32, position.y as f32));
+                s.window.set_cursor(s.view.cursor());
+                o
+            }
+            WindowEvent::CursorLeft { .. } => s.view.mouse_move((-1.0, -1.0)),
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                if state == ElementState::Pressed {
+                    s.view.mouse_down()
+                } else {
+                    s.view.mouse_up();
+                    Out::Nothing
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                s.view.scroll(lines);
+                Out::Nothing
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let was_waiting = s.view.capturing.is_some();
+                let o = s.view.key(
+                    &event.physical_key,
+                    &event.logical_key,
+                    event.state == ElementState::Pressed,
+                );
+                // Esc closes the window when no hotkey box was waiting, like a dialog.
+                let esc = matches!(
+                    event.logical_key,
+                    winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+                );
+                if esc && !was_waiting && event.state == ElementState::Pressed {
+                    self.close_settings(el);
+                    return;
+                }
+                o
+            }
+            WindowEvent::RedrawRequested => {
+                s.paint();
+                Out::Nothing
+            }
+            _ => Out::Nothing,
+        };
+        // While a hotkey box waits, our own hotkeys are switched off, or pressing
+        // e.g. Print Screen would fire them instead of reaching the box.
+        let waiting_now = self.settings.as_ref().is_some_and(|s| s.view.capturing.is_some());
+        if waiting_now && !waiting_before {
+            self.release_hotkeys();
+        } else if !waiting_now && waiting_before && !matches!(out, crate::settings::Out::Changed { hotkeys: true }) {
+            self.apply_hotkeys(false);
+        }
+        self.apply_settings(out);
+        if let Some(s) = self.settings.as_mut()
+            && s.view.needs_redraw()
+        {
+            s.window.request_redraw();
+        }
+    }
+
+    /// Settings changed in the window: save, and make them live.
+    fn apply_settings(&mut self, out: crate::settings::Out) {
+        use crate::settings::Out;
+        match out {
+            Out::Nothing => {}
+            Out::ClearPicked => {
+                self.store.picked.clear();
+                self.store.save();
+            }
+            Out::Changed { hotkeys } => {
+                let Some(s) = self.settings.as_mut() else { return };
+                self.cfg = s.view.cfg.clone();
+                if let Err(e) = self.cfg.save() {
+                    self.report(&format!("Couldn't save settings: {e:#}"));
+                }
+                if hotkeys && self._manager.is_some() {
+                    let problems = self.apply_hotkeys(false);
+                    if let Some(s) = self.settings.as_mut() {
+                        s.view.hotkey_notes.clear();
+                        for (job, msg) in problems {
+                            if let Some(hk) = hk_for(job) {
+                                s.view.hotkey_notes.insert(hk, msg);
+                            }
+                        }
+                    }
+                    #[cfg(windows)]
+                    if self.tray.is_some()
+                        && let Ok(t) =
+                            crate::tray::Tray::new(&self.labels, platform::autostart_enabled())
+                    {
+                        self.tray = Some(t);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hk_for(job: Job) -> Option<crate::settings::Hk> {
+    use crate::settings::Hk;
+    Some(match job {
+        Job::Capture => Hk::Capture,
+        Job::Pick => Hk::Pick,
+        Job::FullToClipboard => Hk::Full,
+        Job::RecordGif => Hk::Gif,
+        Job::RecordVideo => Hk::Video,
+        Job::Settings => return None,
+    })
+}
+
+impl App {
+    /// Unregisters every global hotkey (they come back with apply_hotkeys).
+    fn release_hotkeys(&mut self) {
+        if let Some(m) = self._manager.as_ref() {
+            for hk in self.registered.drain(..) {
+                let _ = m.unregister(hk);
+            }
+        }
+        self.hotkeys.clear();
+    }
 }

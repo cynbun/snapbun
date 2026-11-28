@@ -18,6 +18,7 @@ pub enum Page {
     General,
     Hotkeys,
     Screenshot,
+    Recording,
     Saving,
     History,
     Picker,
@@ -25,10 +26,11 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
         Page::General,
         Page::Hotkeys,
         Page::Screenshot,
+        Page::Recording,
         Page::Saving,
         Page::History,
         Page::Picker,
@@ -39,6 +41,7 @@ impl Page {
             Page::General => "General",
             Page::Hotkeys => "Hotkeys",
             Page::Screenshot => "Screenshot",
+            Page::Recording => "Recording",
             Page::Saving => "Saving",
             Page::History => "Clipboard history",
             Page::Picker => "Colour picker",
@@ -52,6 +55,8 @@ pub enum Hk {
     Capture,
     Pick,
     Full,
+    Gif,
+    Video,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +68,7 @@ enum Tg {
     CopyOnSave,
     HistoryOn,
     UpperHex,
+    Audio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +82,8 @@ enum Sg {
     Enter,
     ClickFmt,
     RightFmt,
+    VideoFps,
+    GifFps,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,6 +91,7 @@ enum St {
     HistItems,
     HistMb,
     Picked,
+    GifLimit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -107,6 +116,7 @@ enum Ctl {
     Seg(Sg, usize),
     Step(St, i32),
     Accent(usize),
+    DimColor(usize),
     Btn(Bt),
 }
 
@@ -119,6 +129,8 @@ pub enum Out {
     /// Clear the colour picker history (it lives in the store, which the app owns).
     ClearPicked,
 }
+
+const DIMS: [&str; 6] = ["#000000", "#1b1029", "#0b1d3a", "#0f2a1c", "#3a1020", "#ffffff"];
 
 const ACCENTS: [&str; 8] = [
     "#ff6f91", "#e94560", "#ff9f43", "#f6c90e", "#2ecc71", "#00a8e8", "#7c5cff", "#c0703a",
@@ -346,6 +358,11 @@ impl Settings {
         self.dirty = true;
     }
 
+    /// Every page, for the preview renderer.
+    pub fn pages() -> [Page; 8] {
+        Page::ALL
+    }
+
     pub fn show_page(&mut self, p: Page) {
         self.page = p;
         self.scroll = 0.0;
@@ -429,6 +446,10 @@ impl Settings {
             }
             Ctl::Seg(s, i) => return self.segment(s, i),
             Ctl::Step(s, d) => return self.step(s, d),
+            Ctl::DimColor(i) => {
+                self.cfg.look.dim_color = DIMS[i].to_string();
+                return Out::Changed { hotkeys: false };
+            }
             Ctl::Accent(i) => {
                 self.cfg.look.accent = ACCENTS[i].to_string();
                 return Out::Changed { hotkeys: false };
@@ -479,6 +500,8 @@ impl Settings {
             Hk::Capture => self.cfg.hotkeys.capture = v,
             Hk::Pick => self.cfg.hotkeys.pick_color = v,
             Hk::Full => self.cfg.hotkeys.full_to_clipboard = v,
+            Hk::Gif => self.cfg.hotkeys.record_gif = v,
+            Hk::Video => self.cfg.hotkeys.record_video = v,
         }
     }
 
@@ -487,6 +510,8 @@ impl Settings {
             Hk::Capture => &self.cfg.hotkeys.capture,
             Hk::Pick => &self.cfg.hotkeys.pick_color,
             Hk::Full => &self.cfg.hotkeys.full_to_clipboard,
+            Hk::Gif => &self.cfg.hotkeys.record_gif,
+            Hk::Video => &self.cfg.hotkeys.record_video,
         }
     }
 
@@ -508,6 +533,7 @@ impl Settings {
             Tg::CopyOnSave => c.save.copy_on_save = !c.save.copy_on_save,
             Tg::HistoryOn => c.history.enabled = !c.history.enabled,
             Tg::UpperHex => c.picker.uppercase_hex = !c.picker.uppercase_hex,
+            Tg::Audio => c.record.audio = !c.record.audio,
         }
         Out::Changed { hotkeys: false }
     }
@@ -522,6 +548,7 @@ impl Settings {
             Tg::CopyOnSave => c.save.copy_on_save,
             Tg::HistoryOn => c.history.enabled,
             Tg::UpperHex => c.picker.uppercase_hex,
+            Tg::Audio => c.record.audio,
         }
     }
 
@@ -547,12 +574,16 @@ impl Settings {
     }
 
     const FORMATS: [&'static str; 3] = ["hex", "rgb", "hsl"];
+    const VIDEO_FPS: [u32; 3] = [24, 30, 60];
+    const GIF_FPS: [u32; 3] = [10, 15, 24];
 
     fn segment(&mut self, s: Sg, i: usize) -> Out {
         match s {
             Sg::Enter => self.cfg.save.enter_action = ["copy", "save"][i.min(1)].to_string(),
             Sg::ClickFmt => self.cfg.picker.click_format = Self::FORMATS[i.min(2)].to_string(),
             Sg::RightFmt => self.cfg.picker.right_click_format = Self::FORMATS[i.min(2)].to_string(),
+            Sg::VideoFps => self.cfg.record.video_fps = Self::VIDEO_FPS[i.min(2)],
+            Sg::GifFps => self.cfg.record.gif_fps = Self::GIF_FPS[i.min(2)],
         }
         Out::Changed { hotkeys: false }
     }
@@ -563,6 +594,8 @@ impl Settings {
             Sg::Enter => usize::from(self.cfg.save.enter_action == "save"),
             Sg::ClickFmt => fmt(&self.cfg.picker.click_format),
             Sg::RightFmt => fmt(&self.cfg.picker.right_click_format),
+            Sg::VideoFps => Self::VIDEO_FPS.iter().position(|f| *f == self.cfg.record.video_fps).unwrap_or(1),
+            Sg::GifFps => Self::GIF_FPS.iter().position(|f| *f == self.cfg.record.gif_fps).unwrap_or(1),
         }
     }
 
@@ -572,6 +605,7 @@ impl Settings {
             St::HistItems => c.history.max_items = (c.history.max_items as i32 + d * 10).clamp(10, 2000) as usize,
             St::HistMb => c.history.max_mb = (c.history.max_mb as i64 + d as i64 * 50).clamp(50, 10_000) as u64,
             St::Picked => c.picker.history_size = (c.picker.history_size as i32 + d * 10).clamp(10, 500) as usize,
+            St::GifLimit => c.record.gif_max_seconds = (c.record.gif_max_seconds as i32 + d * 5).clamp(0, 300) as u32,
         }
         Out::Changed { hotkeys: false }
     }
@@ -581,6 +615,10 @@ impl Settings {
             St::HistItems => format!("{} shots", self.cfg.history.max_items),
             St::HistMb => format!("{} MB", self.cfg.history.max_mb),
             St::Picked => format!("{} colours", self.cfg.picker.history_size),
+            St::GifLimit => match self.cfg.record.gif_max_seconds {
+                0 => "No limit".into(),
+                s => format!("{s} seconds"),
+            },
         }
     }
 
@@ -676,6 +714,7 @@ impl Settings {
             Page::General => self.page_general(left, right, &mut y),
             Page::Hotkeys => self.page_hotkeys(left, right, &mut y),
             Page::Screenshot => self.page_screenshot(left, right, &mut y),
+            Page::Recording => self.page_recording(left, right, &mut y),
             Page::Saving => self.page_saving(left, right, &mut y),
             Page::History => self.page_history(left, right, &mut y),
             Page::Picker => self.page_picker(left, right, &mut y),
@@ -718,7 +757,7 @@ impl Settings {
             }
             if sel {
                 let pill = Rect::from_xywh(r.left(), r.top() + 10.0 * u, 3.0 * u, 16.0 * u).expect("pill");
-                fill(&mut self.frame, pill, 1.5 * u, self.accent_rgba());
+                { let acc = self.accent_rgba(); fill(&mut self.frame, pill, 1.5 * u, acc); }
             }
             self.font.draw(&mut self.frame, p.title(), r.left() + 16.0 * u, r.top() + 9.0 * u, 14.0 * u, text);
             self.hits.push((r, Ctl::Nav(p)));
@@ -840,7 +879,7 @@ impl Settings {
         let (lw, _) = self.font.measure(label, 14.0 * u);
         self.font.draw(&mut self.frame, label, x - lw - 12.0 * u, y + 1.0 * u, 14.0 * u, text);
         if on {
-            fill(&mut self.frame, r, h / 2.0, self.accent_rgba());
+            { let acc = self.accent_rgba(); fill(&mut self.frame, r, h / 2.0, acc); }
         } else {
             let m = self.theme.muted;
             outline(&mut self.frame, r, h / 2.0, 1.0 * u, m);
@@ -865,12 +904,12 @@ impl Settings {
         let _ = m;
         fill(&mut self.frame, track, 2.0 * u, empty);
         if let Some(done) = Rect::from_xywh(x, cy - 2.0 * u, (w * v).max(1.0), 4.0 * u) {
-            fill(&mut self.frame, done, 2.0 * u, self.accent_rgba());
+            { let acc = self.accent_rgba(); fill(&mut self.frame, done, 2.0 * u, acc); }
         }
         let kx = x + w * v.clamp(0.0, 1.0);
         let ring = if self.dark { [69, 69, 69, 255] } else { [255, 255, 255, 255] };
         circle(&mut self.frame, kx, cy, 10.0 * u, ring);
-        circle(&mut self.frame, kx, cy, 6.0 * u, self.accent_rgba());
+        { let acc = self.accent_rgba(); circle(&mut self.frame, kx, cy, 6.0 * u, acc); }
         let text = self.theme.text;
         let (lw, _) = self.font.measure(&label, 14.0 * u);
         self.font.draw(&mut self.frame, &label, x - lw - 16.0 * u, cy - 9.0 * u, 14.0 * u, text);
@@ -915,7 +954,7 @@ impl Settings {
             let r = Rect::from_xywh(x, cy - 16.0 * u, w, 32.0 * u).expect("seg");
             if i == sel {
                 let inner = Rect::from_xywh(r.left() + 2.0 * u, r.top() + 2.0 * u, w - 4.0 * u, 28.0 * u).expect("seg");
-                fill(&mut self.frame, inner, 3.0 * u, self.accent_rgba());
+                { let acc = self.accent_rgba(); fill(&mut self.frame, inner, 3.0 * u, acc); }
             } else if self.hover == Some(Ctl::Seg(s, i)) {
                 let hv = self.theme.control_hover;
                 fill(&mut self.frame, r, 4.0 * u, hv);
@@ -962,7 +1001,7 @@ impl Settings {
         let bg = if hov || waiting { self.theme.control_hover } else { self.theme.control };
         fill(&mut self.frame, r, 4.0 * u, bg);
         if waiting {
-            outline(&mut self.frame, r, 4.0 * u, 2.0 * u, self.accent_rgba());
+            { let acc = self.accent_rgba(); outline(&mut self.frame, r, 4.0 * u, 2.0 * u, acc); }
         } else {
             let st = if self.dark { [70, 70, 70, 255] } else { self.theme.stroke };
             outline(&mut self.frame, r, 4.0 * u, 1.0, st);
@@ -1023,6 +1062,8 @@ impl Settings {
             (Hk::Capture, "Take a screenshot", "Opens the overlay to select, draw and copy"),
             (Hk::Pick, "Pick a colour", "Magnifier that copies the colour under the cursor"),
             (Hk::Full, "Copy the whole screen", "Straight to the clipboard, no overlay"),
+            (Hk::Gif, "Record a GIF", "Select an area, a window (click) or a monitor (right-click)"),
+            (Hk::Video, "Record a video", "Same, as an MP4. Press the hotkey again to stop"),
         ];
         for (f, title, desc) in items {
             let c = self.card(l, r, y, title, desc);
@@ -1045,11 +1086,54 @@ impl Settings {
         self.slider_at(c, Sl::Dim);
         let c = self.card(l, r, y, "Blur outside", "Blur the area around your selection");
         self.slider_at(c, Sl::Blur);
+        let c = self.card(l, r, y, "Darken colour", "Tint laid over the area around your selection");
+        self.dims_at(c);
         let c = self.card(l, r, y, "Show the size", "Width and height next to the selection");
         self.toggle_at(c, Tg::ShowSize);
         let c = self.card(l, r, y, "Enter key", "What pressing Enter does with your selection");
         self.segments_at(c, Sg::Enter, &["Copy", "Save"]);
         self.note_under(l, y, "Keys inside the overlay (P, L, A, R...) can be changed in the settings file, see About.", false);
+    }
+
+    fn page_recording(&mut self, l: f32, r: f32, y: &mut f32) {
+        let c = self.card(l, r, y, "Record sound with videos", "What your computer plays goes into the MP4");
+        self.toggle_at(c, Tg::Audio);
+        let c = self.card(l, r, y, "Video frame rate", "Higher is smoother, files get bigger");
+        self.segments_at(c, Sg::VideoFps, &["24", "30", "60"]);
+        let c = self.card(l, r, y, "GIF frame rate", "GIFs grow fast; 15 is plenty for most things");
+        self.segments_at(c, Sg::GifFps, &["10", "15", "24"]);
+        let c = self.card(l, r, y, "GIF length limit", "GIFs stop by themselves after this long");
+        self.stepper_at(c, St::GifLimit);
+        self.note_under(l, y, "Recordings are saved in your screenshots folder, in Recordings.", false);
+    }
+
+    fn dims_at(&mut self, card: Rect) {
+        let u = self.ui;
+        let d = 24.0 * u;
+        let gap = 8.0 * u;
+        let mut x = card.right() - 20.0 * u - (DIMS.len() as f32 * (d + gap) - gap);
+        let cy = card.top() + card.height() / 2.0;
+        let cur = Rgb::parse(&self.cfg.look.dim_color).unwrap_or(Rgb::BLACK);
+        for (i, hex) in DIMS.iter().enumerate() {
+            let c = Rgb::parse(hex).expect("palette");
+            if c == cur {
+                circle(&mut self.frame, x + d / 2.0, cy, d / 2.0 + 3.0 * u, self.theme.text);
+                circle(&mut self.frame, x + d / 2.0, cy, d / 2.0 + 1.5 * u, self.theme.card);
+            }
+            circle(&mut self.frame, x + d / 2.0, cy, d / 2.0, [c.0, c.1, c.2, 255]);
+            // A faint ring so black and white swatches don't vanish into the card.
+            if let Some(p) = PathBuilder::from_circle(x + d / 2.0, cy, d / 2.0) {
+                let mut paint = Paint::default();
+                let m = self.theme.muted;
+                paint.set_color_rgba8(m[0], m[1], m[2], 90);
+                paint.anti_alias = true;
+                self.frame.stroke_path(&p, &paint, &Stroke { width: 1.0, ..Stroke::default() }, Transform::identity(), None);
+            }
+            if let Some(hit) = Rect::from_xywh(x - 2.0, cy - d / 2.0 - 2.0, d + 4.0, d + 4.0) {
+                self.hits.push((hit, Ctl::DimColor(i)));
+            }
+            x += d + gap;
+        }
     }
 
     fn page_saving(&mut self, l: f32, r: f32, y: &mut f32) {

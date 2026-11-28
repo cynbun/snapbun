@@ -431,3 +431,53 @@ pub fn no_window_transitions(window: &winit::window::Window) {
     #[cfg(not(windows))]
     let _ = window;
 }
+
+/// Whether the system uses a dark theme for apps.
+pub fn prefers_dark() -> bool {
+    #[cfg(windows)]
+    {
+        win::read_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme",
+        )
+        .map(|v| v == 0)
+        .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        // GNOME/GTK setting; most Hyprland setups are dark, so that's the fallback.
+        std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+            .ok()
+            .map(|o| {
+                let s = String::from_utf8_lossy(&o.stdout).to_string();
+                !s.contains("light") && !s.contains("default")
+            })
+            .unwrap_or(true)
+    }
+}
+
+/// Dark title bar on Windows when the window's content is dark.
+pub fn dark_title_bar(window: &winit::window::Window, dark: bool) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = window.window_handle()
+            && let RawWindowHandle::Win32(w) = h.as_raw()
+        {
+            let v: i32 = i32::from(dark);
+            unsafe {
+                DwmSetWindowAttribute(
+                    w.hwnd.get() as _,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                    &v as *const i32 as _,
+                    4,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, dark);
+}

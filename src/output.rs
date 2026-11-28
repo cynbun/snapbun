@@ -296,3 +296,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Ask for a folder. Ok(None) = cancelled; Err = no dialog available.
+pub fn ask_folder(start: &Path) -> Result<Option<PathBuf>> {
+    #[cfg(windows)]
+    {
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+             $d.SelectedPath = '{}'; $d.ShowNewFolderButton = $true; \
+             if ($d.ShowDialog() -eq 'OK') {{ $d.SelectedPath }}",
+            start.display().to_string().replace('\'', "''"),
+        );
+        let out = hidden_command("powershell")
+            .args(["-NoProfile", "-STA", "-Command", &script])
+            .output()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!s.is_empty()).then(|| PathBuf::from(s)))
+    }
+    #[cfg(not(windows))]
+    {
+        let d = start.display().to_string();
+        let tries: [(&str, Vec<&str>); 2] = [
+            ("zenity", vec!["--file-selection", "--directory", "--filename", &d]),
+            ("kdialog", vec!["--getexistingdirectory", &d]),
+        ];
+        for (prog, args) in tries {
+            if let Ok(out) = std::process::Command::new(prog).args(&args).output() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((out.status.success() && !s.is_empty()).then(|| PathBuf::from(s)));
+            }
+        }
+        bail!("no folder dialog found; install zenity or kdialog, or set save.folder in the settings file")
+    }
+}

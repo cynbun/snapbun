@@ -14,6 +14,7 @@ pub struct Config {
     pub keys: Keys,
     pub save: Save,
     pub history: History,
+    pub record: Record,
     pub look: Look,
     pub picker: Picker,
 }
@@ -27,6 +28,10 @@ pub struct Hotkeys {
     pub pick_color: String,
     /// Grab the whole screen straight to the clipboard, no editor.
     pub full_to_clipboard: String,
+    /// Select an area (click a window, right-click a monitor) and record it as a GIF.
+    pub record_gif: String,
+    /// The same, as an MP4 video.
+    pub record_video: String,
 }
 
 impl Default for Hotkeys {
@@ -35,6 +40,8 @@ impl Default for Hotkeys {
             capture: "PrintScreen".into(),
             pick_color: "Shift+PrintScreen".into(),
             full_to_clipboard: "Ctrl+PrintScreen".into(),
+            record_gif: "Alt+Shift+G".into(),
+            record_video: "Alt+Shift+R".into(),
         }
     }
 }
@@ -109,6 +116,29 @@ impl Default for Save {
             save_on_copy: false,
             copy_on_save: false,
             enter_action: "copy".into(),
+        }
+    }
+}
+
+/// Screen recording.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    /// Record what your computer plays along with MP4 videos.
+    pub audio: bool,
+    pub video_fps: u32,
+    pub gif_fps: u32,
+    /// GIFs stop by themselves after this many seconds (0 = no limit).
+    pub gif_max_seconds: u32,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Record {
+            audio: true,
+            video_fps: 30,
+            gif_fps: 15,
+            gif_max_seconds: 30,
         }
     }
 }

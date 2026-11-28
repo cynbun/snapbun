@@ -10,11 +10,14 @@ mod config;
 mod font;
 mod history;
 mod icons;
+mod ipc;
 mod keys;
 mod logo;
 mod output;
 mod overlay;
 mod platform;
+mod record;
+mod settings;
 mod shapes;
 mod store;
 #[cfg(windows)]
@@ -35,7 +38,7 @@ Usage:
   {bin} full            copy the whole screen to the clipboard
   {bin} colors          list picked colours (newest first)
   {bin} history         list clipboard history  (history open | history clear)
-  {bin} settings        open the settings file  (settings path: just print it)
+  {bin} settings        open the settings window (settings file: the text file, settings path: print it)
   {bin} autostart on    start with the system   (autostart off)
   {bin} doctor          check that hotkeys, capture and clipboard work here
   {bin} --help | --version
@@ -100,6 +103,7 @@ fn main() {
             args.get(1).map(String::as_str),
             args.get(2).map(String::as_str),
         ),
+        "__settings-preview" => settings_preview(args.get(1).map(String::as_str).unwrap_or("preview")),
         "__preview" => preview(args.get(1).map(String::as_str).unwrap_or("preview")),
         "-h" | "--help" | "help" => {
             print!("{}", help());
@@ -240,6 +244,12 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
     };
     let mut app = App::new(cfg.clone(), None);
     let problems = app.register_hotkeys(&el.create_proxy());
+    {
+        let proxy = el.create_proxy();
+        ipc::serve(move |cmd| {
+            let _ = proxy.send_event(app::UserEvent::Remote(cmd));
+        });
+    }
 
     #[cfg(windows)]
     {
@@ -296,7 +306,9 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
     }
 
     platform::trim_memory();
-    if let Err(e) = el.run_app(&mut app) {
+    let r = el.run_app(&mut app);
+    ipc::stop_serving();
+    if let Err(e) = r {
         return fail(&format!("{e}"));
     }
     0
@@ -389,11 +401,19 @@ fn history_cmd(sub: Option<&str>) -> i32 {
 fn settings_cmd(sub: Option<&str>) -> i32 {
     let _ = Config::load(); // writes the default file on first use
     let path = config::config_path();
-    if sub == Some("path") {
-        println!("{}", path.display());
-    } else {
-        println!("{}", path.display());
-        platform::open_in_editor(&path);
+    match sub {
+        Some("path") => println!("{}", path.display()),
+        Some("file") => {
+            println!("{}", path.display());
+            platform::open_in_editor(&path);
+        }
+        _ => {
+            // Open the window in the running copy if there is one, so changes apply live.
+            if ipc::send("settings") {
+                return 0;
+            }
+            return run_once(Job::Settings);
+        }
     }
     0
 }
@@ -627,5 +647,20 @@ fn preview(dir: &str) -> i32 {
     p.render();
     save(&p, "5-picker.png");
     println!("wrote previews to {}", dir.display());
+    0
+}
+
+/// Developer aid: renders every settings page to PNG files.
+fn settings_preview(dir: &str) -> i32 {
+    let dir = std::path::Path::new(dir);
+    let _ = std::fs::create_dir_all(dir);
+    let mut s = settings::Settings::new(Config::default(), 900, 640, 1.0);
+    for (i, p) in settings::Settings::pages().into_iter().enumerate() {
+        s.show_page(p);
+        s.render();
+        let rgba: Vec<u8> = s.frame.pixels().iter().flat_map(|p| [p.red(), p.green(), p.blue(), 255]).collect();
+        let _ = output::write_png(&dir.join(format!("settings-{i}.png")), 900, 640, &rgba);
+    }
+    println!("wrote settings previews to {}", dir.display());
     0
 }
