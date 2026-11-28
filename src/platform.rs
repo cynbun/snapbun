@@ -404,3 +404,30 @@ pub fn overlay_lock() -> Option<std::fs::File> {
         Err(_) => Some(f),
     }
 }
+
+/// Windows zooms and fades every new window in and out. For a screenshot
+/// overlay that reads as a "thump"; turn it off for this window.
+pub fn no_window_transitions(window: &winit::window::Window) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute,
+        };
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = window.window_handle()
+            && let RawWindowHandle::Win32(w) = h.as_raw()
+        {
+            let on: i32 = 1;
+            unsafe {
+                DwmSetWindowAttribute(
+                    w.hwnd.get() as _,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    &on as *const i32 as _,
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
+}

@@ -271,6 +271,7 @@ impl App {
         }
 
         let window = Rc::new(el.create_window(attrs)?);
+        platform::no_window_transitions(&window);
         let size = window.inner_size();
         let (w, h) = if size.width > 0 && size.height > 0 {
             (size.width, size.height)
