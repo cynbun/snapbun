@@ -52,8 +52,11 @@ Wayland has no global hotkeys for apps, so bind keys in your compositor.
 For Hyprland, add to ~/.config/hypr/hyprland.conf:
 
     bind = , Print, exec, $BIN capture
-    bind = SHIFT, Print, exec, $BIN pick
+    bind = SHIFT, Print, exec, $BIN quick
     bind = CTRL, Print, exec, $BIN full
+    bind = ALT SHIFT, C, exec, $BIN pick
+    bind = ALT SHIFT, G, exec, $BIN record gif
+    bind = ALT SHIFT, R, exec, $BIN record video
 
 EOF
 else

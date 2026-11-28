@@ -36,6 +36,7 @@ Usage:
   {bin}                 run in the background and listen for hotkeys
   {bin} capture         open the screenshot overlay now
   {bin} pick            open the colour picker now
+  {bin} quick           pick an area, window or monitor; copied at once
   {bin} full            copy the whole screen to the clipboard
   {bin} record gif      record an area as a GIF (again to stop; also: record video)
   {bin} colors          list picked colours (newest first)
@@ -95,6 +96,7 @@ fn main() {
         "capture" | "shot" => run_once(Job::Capture),
         "pick" | "picker" => run_once(Job::Pick),
         "full" => run_once(Job::FullToClipboard),
+        "quick" => run_once(Job::QuickCapture),
         "record" => record_cmd(args.get(1).map(String::as_str)),
         "colors" | "colours" => list_colors(),
         "history" => history_cmd(args.get(1).map(String::as_str)),
@@ -241,8 +243,11 @@ fn run_daemon() -> i32 {
 For Hyprland, add to ~/.config/hypr/hyprland.conf:
 
     bind = , Print, exec, {bin} capture
-    bind = SHIFT, Print, exec, {bin} pick
+    bind = SHIFT, Print, exec, {bin} quick
     bind = CTRL, Print, exec, {bin} full
+    bind = ALT SHIFT, C, exec, {bin} pick
+    bind = ALT SHIFT, G, exec, {bin} record gif
+    bind = ALT SHIFT, R, exec, {bin} record video
 ",
             name = brand::NAME,
             bin = brand::BIN
@@ -487,7 +492,8 @@ fn doctor() -> i32 {
     if platform::is_wayland() {
         println!("[info] Wayland: global hotkeys come from your compositor. Example for Hyprland:");
         println!("         bind = , Print, exec, {} capture", brand::BIN);
-        println!("         bind = SHIFT, Print, exec, {} pick", brand::BIN);
+        println!("         bind = SHIFT, Print, exec, {} quick", brand::BIN);
+        println!("         bind = ALT SHIFT, C, exec, {} pick", brand::BIN);
     } else {
         let hk = global_hotkey::GlobalHotKeyManager::new().is_ok();
         println!("[{}] global hotkeys", ok(hk));

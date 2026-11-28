@@ -23,8 +23,9 @@ It's one 1.7 MB file. While it waits in the background it uses about 3 MB of mem
 | Global | Default |
 |---|---|
 | Screenshot | Print Screen |
-| Colour picker | Shift + Print Screen |
+| Quick screenshot (pick an area, window or monitor, copied at once) | Shift + Print Screen |
 | Whole screen straight to the clipboard | Ctrl + Print Screen |
+| Colour picker | Alt + Shift + C |
 | Record a GIF (pick an area, window or monitor first; press again to stop) | Alt + Shift + G |
 | Record a video | Alt + Shift + R |
 
@@ -75,8 +76,11 @@ This builds Snapbun if needed and puts it in `~/.local/bin`, with an icon and a 
 
 ```
 bind = , Print, exec, snapbun capture
-bind = SHIFT, Print, exec, snapbun pick
+bind = SHIFT, Print, exec, snapbun quick
 bind = CTRL, Print, exec, snapbun full
+bind = ALT SHIFT, C, exec, snapbun pick
+bind = ALT SHIFT, G, exec, snapbun record gif
+bind = ALT SHIFT, R, exec, snapbun record video
 ```
 
 The Linux version has no tray icon on purpose, because the usual tray libraries pull in GTK and would make the app several times bigger. Everything is available from the command line.
