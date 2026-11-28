@@ -145,54 +145,11 @@ pub fn release_printscreen() -> bool {
     false
 }
 
-/// Yes/No message box. Returns true for Yes. On Linux it prints and returns false.
-#[cfg(windows)]
-pub fn ask(title: &str, text: &str) -> bool {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        let t = win::wide(title);
-        let m = win::wide(text);
-        MessageBoxW(
-            std::ptr::null_mut(),
-            m.as_ptr(),
-            t.as_ptr(),
-            MB_YESNO | MB_SETFOREGROUND,
-        ) == IDYES
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("{title}: {text}");
-        false
-    }
-}
-
 pub fn notify(title: &str, text: &str) {
-    #[cfg(windows)]
-    {
-        // On its own thread so a message never blocks startup or the overlay.
-        let (t, m) = (win::wide(title), win::wide(text));
-        std::thread::spawn(move || unsafe {
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            MessageBoxW(
-                std::ptr::null_mut(),
-                m.as_ptr(),
-                t.as_ptr(),
-                MB_OK | MB_SETFOREGROUND,
-            );
-        });
-    }
-    #[cfg(not(windows))]
-    {
-        // notify-send is on nearly every desktop; fall back to stderr.
-        if std::process::Command::new("notify-send")
-            .args(["-a", brand::NAME, title, text])
-            .status()
-            .is_err()
-        {
-            eprintln!("{title}: {text}");
-        }
-    }
+    // Never a popup (popups make Windows play a sound). The app shows its
+    // messages as quiet corner notices; this is only for the rare spot that
+    // runs outside the event loop.
+    eprintln!("{title}: {text}");
 }
 
 pub fn autostart_enabled() -> bool {

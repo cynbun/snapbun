@@ -2290,6 +2290,22 @@ mod tests {
     #[cfg(windows)]
     #[test]
     #[ignore = "records the screen"]
+    #[cfg(windows)]
+    fn record_mp4_at_60fps() {
+        let opts = Options {
+            fps: 60,
+            ..Default::default()
+        };
+        let path = record(Kind::Mp4, opts, "rec60.mp4", 2.0);
+        check_mp4(&path, 2.0, 1);
+        let _mf = imp::testing::mf();
+        let d = imp::testing::decode(&path, &[]).expect("decode");
+        // 2 seconds at 60 fps: allow a few frames of slack at the edges.
+        assert!(d.frames >= 110, "only {} frames at 60 fps", d.frames);
+    }
+
+    #[test]
+    #[ignore = "records the screen"]
     fn record_mp4() {
         let opts = Options {
             fps: 30,

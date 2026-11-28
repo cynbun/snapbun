@@ -27,6 +27,7 @@ pub enum Job {
     FullToClipboard,
     RecordGif,
     RecordVideo,
+    StopRecording,
     Settings,
 }
 
@@ -39,6 +40,9 @@ pub enum UserEvent {
     RecTick,
     /// Time to check whether the corner notice should go.
     NoticeTick,
+    /// Live colour picker refresh.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    PickTick,
     #[allow(dead_code)]
     Menu(String),
 }
@@ -88,6 +92,10 @@ pub struct App {
     /// Quiet notices waiting to be shown, and the one on screen.
     notices: Vec<String>,
     notice: Option<crate::notice::Notice>,
+    #[cfg(windows)]
+    live: Option<(crate::livepick::LivePick, std::fs::File)>,
+    #[cfg(windows)]
+    live_alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     rec_alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     proxy: Option<EventLoopProxy<UserEvent>>,
     _manager: Option<global_hotkey::GlobalHotKeyManager>,
@@ -111,6 +119,10 @@ impl App {
             rec: None,
             notices: vec![],
             notice: None,
+            #[cfg(windows)]
+            live: None,
+            #[cfg(windows)]
+            live_alive: None,
             rec_alive: None,
             proxy: None,
             _manager: None,
@@ -271,6 +283,10 @@ impl App {
             return;
         }
         // The record hotkeys stop a running recording instead of starting another.
+        if job == Job::StopRecording {
+            self.stop_recording();
+            return;
+        }
         if matches!(job, Job::RecordGif | Job::RecordVideo) && self.recording_now() {
             self.stop_recording();
             return;
@@ -284,6 +300,12 @@ impl App {
             return;
         };
         platform::debug(&format!("job {job:?}"));
+        // Windows: the colour picker works on the live screen, no frozen overlay.
+        #[cfg(windows)]
+        if job == Job::Pick {
+            self.open_live_pick(el, lock);
+            return;
+        }
         // Grab the screen before any window of ours exists.
         let shot = match capture::capture() {
             Ok(s) => s,
@@ -463,6 +485,7 @@ impl App {
             && self.rec.is_none()
             && self.notice.is_none()
             && self.notices.is_empty()
+            && self.live_idle()
         {
             el.exit();
         }
@@ -482,7 +505,7 @@ impl App {
                 None => Err(anyhow::anyhow!("no clipboard")),
             };
             match result {
-                Ok(()) => crate::sound::play(&self.cfg, crate::sound::Sound::Copy),
+                Ok(()) => {}
                 Err(e) => self.report(&format!("Couldn't copy to the clipboard: {e:#}")),
             }
         }
@@ -541,7 +564,6 @@ impl App {
         };
         match result {
             Ok(p) => {
-                crate::sound::play(&self.cfg, crate::sound::Sound::Copy);
                 println!("{}", p.display())
             }
             Err(e) => self.report(&format!("Couldn't save: {e:#}")),
@@ -590,7 +612,6 @@ impl App {
                 keep_open,
             } => {
                 self.copy_text(&text);
-                crate::sound::play(&self.cfg, crate::sound::Sound::Pick);
                 if let Some(a) = self.active.as_mut() {
                     a.overlay
                         .store
@@ -722,6 +743,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::RecTick => self.rec_tick(el),
             UserEvent::NoticeTick => self.notice_tick(el),
+            UserEvent::PickTick => {
+                #[cfg(windows)]
+                self.live_tick(el);
+            }
             UserEvent::Remote(cmd) => {
                 let job = match cmd.as_str() {
                     "record-gif" => Some(Job::RecordGif),
@@ -750,6 +775,11 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.settings.as_ref().is_some_and(|s| s.window.id() == id) {
             self.settings_event(el, event);
+            return;
+        }
+        #[cfg(windows)]
+        if self.live.as_ref().is_some_and(|(p, _)| p.owns(id)) {
+            self.live_event(el, event);
             return;
         }
         if let Some(n) = self.notice.as_mut()
@@ -1087,6 +1117,7 @@ impl App {
                 Job::QuickCapture => &self.cfg.hotkeys.quick_capture,
                 Job::RecordGif => &self.cfg.hotkeys.record_gif,
                 Job::RecordVideo => &self.cfg.hotkeys.record_video,
+                Job::StopRecording => continue,
                 Job::Settings => continue,
             };
             if configured != key
@@ -1267,6 +1298,7 @@ fn hk_for(job: Job) -> Option<crate::settings::Hk> {
         Job::QuickCapture => Hk::Quick,
         Job::RecordGif => Hk::Gif,
         Job::RecordVideo => Hk::Video,
+        Job::StopRecording => Hk::Stop,
         Job::Settings => return None,
     })
 }
@@ -1295,9 +1327,6 @@ impl App {
 
     fn stop_recording(&mut self) {
         if let Some(r) = self.rec.as_mut() {
-            if r.is_recording() {
-                crate::sound::play(&self.cfg, crate::sound::Sound::RecStop);
-            }
             r.stop();
         }
     }
@@ -1320,7 +1349,8 @@ impl App {
         match crate::recui::RecUi::start(el, &self.cfg, kind, area) {
             Ok(ui) => {
                 self.rec = Some(ui);
-                crate::sound::play(&self.cfg, crate::sound::Sound::RecStart);
+                // The stop key only exists while recording.
+                self.apply_hotkeys(false);
                 // A small timer thread wakes us a few times a second while the
                 // pill is up; nothing runs once it's gone.
                 if let Some(proxy) = self.proxy.clone() {
@@ -1364,6 +1394,7 @@ impl App {
         r.paint();
         if r.done() {
             self.rec = None;
+            self.apply_hotkeys(false);
             if let Some(a) = self.rec_alive.take() {
                 a.store(false, std::sync::atomic::Ordering::Relaxed);
             }
@@ -1431,6 +1462,118 @@ impl App {
             && self.rec.is_none()
         {
             el.exit();
+        }
+    }
+}
+
+#[cfg(windows)]
+impl App {
+    /// Opens the live colour picker (the screen keeps running).
+    fn open_live_pick(&mut self, el: &ActiveEventLoop, lock: std::fs::File) {
+        let history = self.store.picked.clone();
+        match crate::livepick::LivePick::open(el, &self.cfg, history) {
+            Some(p) => {
+                self.live = Some((p, lock));
+                // Refresh the magnifier about 30 times a second while it's open.
+                if let Some(proxy) = self.proxy.clone() {
+                    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                    self.live_alive = Some(alive.clone());
+                    std::thread::spawn(move || {
+                        while alive.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(33));
+                            if proxy.send_event(UserEvent::PickTick).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+            }
+            None => {
+                self.report("Couldn't open the colour picker.");
+                self.end_oneshot(el);
+            }
+        }
+    }
+
+    fn close_live_pick(&mut self, el: &ActiveEventLoop) {
+        self.live = None;
+        if let Some(a) = self.live_alive.take() {
+            a.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.store.save();
+        platform::trim_memory();
+        self.end_oneshot(el);
+    }
+
+    fn live_tick(&mut self, el: &ActiveEventLoop) {
+        let Some((p, _)) = self.live.as_mut() else {
+            return;
+        };
+        if p.finished() {
+            self.close_live_pick(el);
+            return;
+        }
+        p.refresh();
+    }
+
+    fn live_out(&mut self, el: &ActiveEventLoop, out: crate::livepick::PickOut) {
+        use crate::livepick::PickOut;
+        match out {
+            PickOut::Nothing => {}
+            PickOut::Close => self.close_live_pick(el),
+            PickOut::Copy { text, color, .. } => {
+                self.copy_text(&text);
+                self.store.add_picked(color, self.cfg.picker.history_size);
+                self.store.save();
+                // The picker shows "Copied" briefly and then closes on a tick.
+            }
+        }
+    }
+
+    fn live_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
+        use crate::livepick::PickOut;
+        let Some((p, _)) = self.live.as_mut() else {
+            return;
+        };
+        let out = match event {
+            WindowEvent::ModifiersChanged(m) => {
+                p.modifiers(m.state());
+                PickOut::Nothing
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                p.mouse_move((position.x, position.y));
+                PickOut::Nothing
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } => match button {
+                MouseButton::Left => p.click(false),
+                MouseButton::Right => p.click(true),
+                MouseButton::Middle => PickOut::Close,
+                _ => PickOut::Nothing,
+            },
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                p.key(&event.logical_key)
+            }
+            WindowEvent::CloseRequested => PickOut::Close,
+            _ => PickOut::Nothing,
+        };
+        self.live_out(el, out);
+    }
+}
+
+impl App {
+    /// No live colour picker open (always true off Windows).
+    fn live_idle(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.live.is_none()
+        }
+        #[cfg(not(windows))]
+        {
+            true
         }
     }
 }

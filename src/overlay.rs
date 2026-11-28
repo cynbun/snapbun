@@ -122,6 +122,7 @@ enum Drag {
 enum PanelHit {
     Swatch(Rgb, bool),
     AddSaved,
+    Dropper,
     Wheel,
     Value,
     Width,
@@ -147,6 +148,8 @@ struct PanelLayout {
     rect: Rect,
     swatches: Vec<(Rect, Rgb, bool)>,
     add: Rect,
+    /// "Pick a colour from the screen" button.
+    dropper: Rect,
     wheel: Rect,
     value: Rect,
     preview: Rect,
@@ -294,6 +297,8 @@ pub struct Overlay {
     /// Set when opened from a record hotkey.
     record_mode: Option<RecKind>,
     quick_mode: bool,
+    /// Show the colour panel again after an eyedropper pick started from it.
+    reopen_panel: bool,
     /// Windows under the overlay (topmost first), for click-to-capture.
     windows: Vec<Rect>,
     /// Window under the cursor before anything is selected, and the one last drawn.
@@ -451,6 +456,7 @@ impl Overlay {
             sel_anim: None,
             record_mode: None,
             quick_mode: false,
+            reopen_panel: false,
             windows: vec![],
             hover_win: None,
             hover_win_drawn: None,
@@ -628,6 +634,8 @@ impl Overlay {
         self.top_bars().first().copied()
     }
 
+    /// (main toolbar, the top-right pills, every button with its rect)
+    #[allow(clippy::type_complexity)]
     fn bars(&self) -> Option<(Rect, Vec<Rect>, Vec<(Btn, Rect)>)> {
         let sel = self.sel?;
         if matches!(self.drag, Drag::Select { .. }) || self.mode == Mode::Pick {
@@ -824,10 +832,13 @@ impl Overlay {
         cy += label_h;
         let width = Rect::from_xywh(left, cy, inner_w, 14.0 * u)?;
 
+        // Eyedropper under the hex code, in the preview column.
+        let dropper = Rect::from_xywh(preview.x(), preview.y() + 84.0 * u, 26.0 * u, 26.0 * u)?;
         Some(PanelLayout {
             rect,
             swatches,
             add,
+            dropper,
             wheel: wheel_r,
             value,
             preview,
@@ -848,6 +859,9 @@ impl Overlay {
         }
         if rect_contains(&pl.add, p) {
             return Some(PanelHit::AddSaved);
+        }
+        if rect_contains(&pl.dropper, p) {
+            return Some(PanelHit::Dropper);
         }
         let (cx, cy) = (
             pl.wheel.left() + pl.wheel.width() / 2.0,
@@ -1691,6 +1705,10 @@ impl Overlay {
             self.commit_color_use();
             self.store.add_picked(c, self.cfg.picker.history_size);
             self.eyedrop = false;
+            if std::mem::take(&mut self.reopen_panel) {
+                self.panel_open = true;
+                self.panel_at = Instant::now();
+            }
             self.toast(
                 format!("Picked {}", c.hex(self.cfg.picker.uppercase_hex)),
                 Some(c),
@@ -1711,6 +1729,13 @@ impl Overlay {
                         self.set_color(c, false);
                         self.commit_color_use();
                     }
+                }
+                PanelHit::Dropper => {
+                    // Hide the panel so the whole screen is visible; it comes back
+                    // after the pick.
+                    self.panel_open = false;
+                    self.eyedrop = true;
+                    self.reopen_panel = true;
                 }
                 PanelHit::AddSaved => {
                     if !self.store.saved.contains(&self.color) {
@@ -1990,6 +2015,9 @@ impl Overlay {
                 self.settings_open = false;
             } else if self.eyedrop {
                 self.eyedrop = false;
+                if std::mem::take(&mut self.reopen_panel) {
+                    self.panel_open = true;
+                }
             } else if self.tool.is_some() && self.sel.is_some() {
                 self.tool = None;
             } else {
@@ -2851,6 +2879,35 @@ impl Overlay {
             add.y() + 3.0 * u,
             add.width() - 6.0 * u,
             with_alpha(UI_MUTED, k),
+        );
+        // Eyedropper: pick any pixel on the screen as the drawing colour.
+        let dr = Rect::from_xywh(
+            pl.dropper.x(),
+            pl.dropper.y() + dy,
+            pl.dropper.width(),
+            pl.dropper.height(),
+        )
+        .unwrap_or(pl.dropper);
+        let over = rect_contains(&dr, self.mouse);
+        fill_rrect(
+            self.xf,
+            &mut self.frame,
+            dr,
+            5.0 * u,
+            if over {
+                with_alpha(UI_HOVER, k * 2.0)
+            } else {
+                [255, 255, 255, (18.0 * k) as u8]
+            },
+        );
+        icons::draw(
+            self.xf,
+            &mut self.frame,
+            Icon::Dropper,
+            dr.x() + 4.0 * u,
+            dr.y() + 4.0 * u,
+            dr.width() - 8.0 * u,
+            with_alpha(UI_TEXT, k),
         );
 
         // Colour wheel with the current point marked.
@@ -3969,5 +4026,59 @@ mod bar_tests {
         let (_, btns) = o.toolbar().unwrap();
         let c = btns.iter().find(|(b, _)| *b == Btn::Close).unwrap().1;
         assert!(c.left() >= close.left() && c.right() <= close.right());
+    }
+}
+
+#[cfg(test)]
+mod panel_dropper_tests {
+    use super::*;
+
+    #[test]
+    fn dropper_in_panel_picks_any_pixel_and_reopens_panel() {
+        // Left half red, right half blue.
+        let (w, h) = (800u32, 600u32);
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                rgba.extend_from_slice(if x < w / 2 {
+                    &[200, 30, 30, 255]
+                } else {
+                    &[30, 30, 200, 255]
+                });
+            }
+        }
+        let shot = Shot {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            rgba,
+        };
+        let mut o = Overlay::new(
+            Mode::Capture,
+            Config::default(),
+            Store::default(),
+            shot,
+            w,
+            h,
+            1.0,
+            vec![],
+        );
+        // Select a box on the left, open the colour panel.
+        o.mouse_move((100.0, 100.0));
+        o.mouse_down(false);
+        o.mouse_move((300.0, 300.0));
+        o.mouse_up();
+        o.key(&Key::Character("c".into()), Some("c"));
+        let d = o.panel().unwrap().dropper;
+        o.mouse_move((d.left() + 2.0, d.top() + 2.0));
+        o.mouse_down(false);
+        assert!(o.eyedrop && !o.panel_open);
+        // Pick a pixel far outside the selection, on the blue half.
+        o.mouse_move((700.0, 550.0));
+        o.mouse_down(false);
+        assert_eq!(o.color, Rgb(30, 30, 200));
+        assert!(o.panel_open, "panel comes back after the pick");
+        o.render();
     }
 }

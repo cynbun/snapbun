@@ -15,8 +15,8 @@ It's one 1.7 MB file. While it waits in the background it uses about 3 MB of mem
 - **Recording:** record the selected area as a GIF or an MP4 video (with sound, if you want). Start from the toolbar, with G or V in the overlay, or with a hotkey that lets you pick an area, a window or a monitor first. A small pill shows the time and a Stop button, and stays out of the recording. Finished recordings are saved and put on the clipboard as a file, ready to paste into a chat.
 - **Copying and saving:** copy to the clipboard, save to a folder in one keystroke, or "save as" anywhere.
 - **Clipboard history:** every shot you copy is also kept in its own history folder, so nothing is lost when you copy something else. It's on by default and keeps the last 200 shots or 500 MB, whichever comes first.
-- **Colour picker:** a magnifier shows the pixels under the cursor. Click to copy the hex code, right-click for `rgb()`, and Shift+click to keep picking. Picked colours are kept between runs; press 1-9 to copy one again.
-- **Sounds:** a soft click when a screenshot is copied or saved, a tick for picked colours, two short tones for recording. Quiet by default; mute them or change the volume in Settings > General. Messages show as a quiet notice in the corner, never as a beeping popup.
+- **Colour picker:** a magnifier follows the cursor and shows the live pixels under it; the screen keeps running while you pick (Windows; on Linux the screen is frozen while picking). The colour panel in the overlay has its own eyedropper too. Click to copy the hex code, right-click for `rgb()`, and Shift+click to keep picking. Picked colours are kept between runs; press 1-9 to copy one again.
+- **Quiet:** Snapbun makes no sounds. Messages show as a small notice in the corner, never as a popup.
 - **Pixelate outline:** pixelated areas get a thin outline while you edit, so they are easy to see. It is not part of the copied image.
 - **Settings:** a settings window in the style of Windows 11 (tray menu > Settings, or `snapbun settings`). Changes apply right away, hotkeys included. Everything is also in a plain text file for advanced options.
 
@@ -30,6 +30,7 @@ It's one 1.7 MB file. While it waits in the background it uses about 3 MB of mem
 | Colour picker | Alt + Shift + C |
 | Record a GIF (pick an area, window or monitor first; press again to stop) | Alt + Shift + G |
 | Record a video | Alt + Shift + R |
+| Stop recording (only taken while recording) | Alt + Shift + S |
 
 If another program already has one of these keys (Lightshot does), Snapbun moves that action to a nearby combination, tells you which, and shows the real key in the tray menu.
 

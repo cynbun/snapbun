@@ -28,11 +28,25 @@ mod platform {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     pub fn capture() -> Result<Shot> {
+        let (x, y, w, h) = virtual_screen();
+        grab(x, y, w, h)
+    }
+
+    /// Position and size of the whole desktop (all monitors).
+    pub fn virtual_screen() -> (i32, i32, i32, i32) {
         unsafe {
-            let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            let w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            let h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        }
+    }
+
+    /// Any rectangle of the screen, in screen pixels.
+    pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
+        unsafe {
             if w <= 0 || h <= 0 {
                 bail!("no screen to capture");
             }
@@ -391,4 +405,15 @@ pub fn to_record_area(x: i32, y: i32, w: u32, h: u32) -> crate::record::Area {
         };
     }
     crate::record::Area { x, y, w, h }
+}
+
+/// A small piece of the live screen (Windows), for the live colour picker.
+#[cfg(windows)]
+pub fn grab(x: i32, y: i32, w: i32, h: i32) -> Result<Shot> {
+    platform::grab(x, y, w, h)
+}
+
+#[cfg(windows)]
+pub fn virtual_screen() -> (i32, i32, i32, i32) {
+    platform::virtual_screen()
 }

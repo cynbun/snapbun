@@ -12,6 +12,8 @@ mod history;
 mod icons;
 mod ipc;
 mod keys;
+#[cfg(windows)]
+mod livepick;
 mod logo;
 mod notice;
 mod output;
@@ -21,7 +23,6 @@ mod record;
 mod recui;
 mod settings;
 mod shapes;
-mod sound;
 mod store;
 #[cfg(windows)]
 mod tray;
@@ -277,9 +278,9 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
             .capture
             .to_ascii_lowercase()
             .contains("printscreen")
-        {
-            offer_printscreen_fix();
-        }
+            && let Some(m) = printscreen_notice() {
+                app.queue_notice(&m);
+            }
         match tray::Tray::new(&app.labels, platform::autostart_enabled()) {
             Ok(t) => app.set_tray(t),
             Err(e) => eprintln!("{}: no tray icon: {e:#}", brand::BIN),
@@ -339,33 +340,24 @@ fn app_has_no_hotkeys(problems: &[String]) -> bool {
         .any(|p| p.starts_with("Global hotkeys aren't available"))
 }
 
+/// Windows 11 may keep Print Screen for the Snipping Tool. Say so once, quietly
+/// (no dialog, no sound); the fix is one click in Settings > Hotkeys.
 #[cfg(windows)]
-fn offer_printscreen_fix() {
+fn printscreen_notice() -> Option<String> {
     if platform::printscreen_taken_by_windows() != Some(true) {
-        return;
+        return None;
     }
     let marker = config::data_dir().join("printscreen-asked");
     if marker.exists() {
-        return;
+        return None;
     }
     let _ = std::fs::create_dir_all(config::data_dir());
-    let _ = std::fs::write(&marker, "asked");
-    let yes = platform::ask(
-        brand::NAME,
-        &format!(
-            "Windows is using the Print Screen key to open the Snipping Tool, so {name} won't get it.\n\n\
-             Turn that Windows setting off now? You can change it back any time under\n\
-             Settings > Accessibility > Keyboard > \"Use the Print screen key to open screen capture\".\n\n\
-             You may need to sign out and back in before it takes effect.",
-            name = brand::NAME
-        ),
-    );
-    if yes && !platform::release_printscreen() {
-        platform::notify(
-            brand::NAME,
-            "Couldn't change the setting. You can turn it off by hand in Settings > Accessibility > Keyboard.",
-        );
-    }
+    let _ = std::fs::write(&marker, "told");
+    Some(format!(
+        "Windows is using Print Screen for the Snipping Tool, so {name} may not get it. \
+         Open {name} settings > Hotkeys and click \"Turn it off\".",
+        name = brand::NAME
+    ))
 }
 
 fn list_colors() -> i32 {

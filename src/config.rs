@@ -35,6 +35,8 @@ pub struct Hotkeys {
     pub record_gif: String,
     /// The same, as an MP4 video.
     pub record_video: String,
+    /// Stops a GIF or video recording. Only taken while something records.
+    pub stop_recording: String,
 }
 
 impl Default for Hotkeys {
@@ -46,6 +48,7 @@ impl Default for Hotkeys {
             quick_capture: "Shift+PrintScreen".into(),
             record_gif: "Alt+Shift+G".into(),
             record_video: "Alt+Shift+R".into(),
+            stop_recording: "Alt+Shift+S".into(),
         }
     }
 }
@@ -178,10 +181,6 @@ impl Default for History {
 pub struct Look {
     /// Small fades and slides. Turn off for zero animation.
     pub animations: bool,
-    /// Short, quiet sounds for copy, save, colour picks and recording.
-    pub sounds: bool,
-    /// How loud those sounds are, 0.0 to 1.0.
-    pub volume: f32,
     /// How dark the area outside the selection gets, 0.0 to 1.0.
     pub dim: f32,
     /// Blur the area outside the selection, 0 (off) to 40. Also adjustable
@@ -201,8 +200,6 @@ impl Default for Look {
     fn default() -> Self {
         Look {
             animations: true,
-            sounds: true,
-            volume: 0.35,
             dim: 0.45,
             blur: 0,
             dim_color: "#000000".into(),
