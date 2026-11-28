@@ -1369,15 +1369,38 @@ impl Settings {
         self.accents_at(c);
         self.section(l, y, "Updates");
         let status = self.update_status.clone();
-        let c = self.card(l, r, y, &format!("{} {}", brand::NAME, env!("CARGO_PKG_VERSION")), &status);
+        let c = self.card(
+            l,
+            r,
+            y,
+            &format!("{} {}", brand::NAME, env!("CARGO_PKG_VERSION")),
+            &status,
+        );
         let cy = c.top() + c.height() / 2.0;
-        let x = self.button_at(c.right() - 20.0 * self.ui, cy, "Check for updates", Bt::CheckUpdates);
+        let x = self.button_at(
+            c.right() - 20.0 * self.ui,
+            cy,
+            "Check for updates",
+            Bt::CheckUpdates,
+        );
         if self.update_ready {
             self.button_at(x - 8.0 * self.ui, cy, "Update now", Bt::InstallUpdate);
         }
-        let c = self.card(l, r, y, "Check automatically", "Once a day; only tells you when there is a new version");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Check automatically",
+            "Once a day; only tells you when there is a new version",
+        );
         self.toggle_at(c, Tg::AutoCheck);
-        let c = self.card(l, r, y, "Install updates automatically", "Download and install new versions without asking");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Install updates automatically",
+            "Download and install new versions without asking",
+        );
         self.toggle_at(c, Tg::AutoInstall);
     }
 

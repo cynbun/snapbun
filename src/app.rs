@@ -1750,7 +1750,8 @@ impl App {
             h.window.focus_window();
             return;
         }
-        let a = crate::color::Rgb::parse(&self.cfg.look.accent).unwrap_or(crate::color::Rgb(255, 111, 145));
+        let a = crate::color::Rgb::parse(&self.cfg.look.accent)
+            .unwrap_or(crate::color::Rgb(255, 111, 145));
         self.hist = crate::histwin::HistWin::open(el, [a.0, a.1, a.2, 255]);
         if self.hist.is_none() {
             self.report("Couldn't open the clipboard history.");
@@ -1769,11 +1770,18 @@ impl App {
                 h.mouse_move((-1.0, -1.0));
                 HistOut::Nothing
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => h.click(),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => h.click(),
             WindowEvent::Focused(false) => h.focus_lost(),
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
-                    && matches!(event.logical_key, winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)) =>
+                    && matches!(
+                        event.logical_key,
+                        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
+                    ) =>
             {
                 HistOut::Close
             }
@@ -1813,7 +1821,9 @@ impl App {
     /// Checks GitHub for a newer version on a helper thread. `manual` means the
     /// user asked (show the result even when there's nothing new).
     fn start_update_check(&mut self, manual: bool) {
-        let Some(proxy) = self.proxy.clone() else { return };
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
         self.store.last_update_check = chrono::Utc::now().timestamp();
         self.store.save();
         std::thread::spawn(move || {
@@ -1829,15 +1839,23 @@ impl App {
     /// The daily check at startup, when it's on.
     pub fn maybe_check_updates(&mut self) {
         let day = 24 * 60 * 60;
-        if self.cfg.updates.auto_check && chrono::Utc::now().timestamp() - self.store.last_update_check > day {
+        if self.cfg.updates.auto_check
+            && chrono::Utc::now().timestamp() - self.store.last_update_check > day
+        {
             self.start_update_check(false);
         }
     }
 
     fn update_result(&mut self, el: &ActiveEventLoop, msg: UpdateMsg, manual: bool) {
         let status = match &msg {
-            UpdateMsg::Latest => format!("You have the latest version ({}).", env!("CARGO_PKG_VERSION")),
-            UpdateMsg::Found(r) => format!("Version {} is available.", r.version.trim_start_matches('v')),
+            UpdateMsg::Latest => format!(
+                "You have the latest version ({}).",
+                env!("CARGO_PKG_VERSION")
+            ),
+            UpdateMsg::Found(r) => format!(
+                "Version {} is available.",
+                r.version.trim_start_matches('v')
+            ),
             UpdateMsg::Failed(e) => format!("Couldn't check: {e}"),
         };
         if let Some(s) = self.settings.as_mut() {
@@ -1881,7 +1899,9 @@ impl App {
         // The download can take a while: do it on a helper thread, and quit once
         // the installer has started so it can replace this exe.
         let _ = el;
-        let Some(proxy) = self.proxy.clone() else { return };
+        let Some(proxy) = self.proxy.clone() else {
+            return;
+        };
         std::thread::spawn(move || {
             let res = crate::update::install(&r).map_err(|e| format!("{e:#}"));
             let _ = proxy.send_event(UserEvent::UpdateStarted(res));

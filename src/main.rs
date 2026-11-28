@@ -130,6 +130,12 @@ fn main() {
             Ok(()) => 0,
             Err(e) => fail(&format!("{e:#}")),
         },
+        "__menu-shot" => match readme_art::menu_shot(std::path::Path::new(
+            args.get(1).map(String::as_str).unwrap_or("docs/tray.png"),
+        )) {
+            Ok(()) => 0,
+            Err(e) => fail(&format!("{e:#}")),
+        },
         "__preview" => preview(args.get(1).map(String::as_str).unwrap_or("preview")),
         "__set-save-folder" => set_save_folder(args.get(1).map(String::as_str)),
         "-h" | "--help" | "help" => {

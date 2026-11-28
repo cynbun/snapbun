@@ -1,6 +1,8 @@
 //! Developer aid: draws the images for the README (banner and screenshots)
 //! with the app's own UI code, on a made-up desktop so no real screen
 //! content ends up in the repository. Run: `snapbun __readme-art docs`.
+//! The tray menu image is a capture of the real menu instead, from
+//! `snapbun __menu-shot docs/tray.png` (Windows only).
 
 use crate::capture::Shot;
 use crate::color::Rgb;
@@ -277,19 +279,21 @@ pub fn write_all(dir: &Path) -> anyhow::Result<()> {
     save(&crop(&p.frame, 250, 330, 560, 440), &dir.join("picker.png"));
 
     // 4. Settings window.
-    let mut s = crate::settings::Settings::new(cfg, 900, 640, 1.0);
+    let mut s = crate::settings::Settings::new(cfg.clone(), 900, 640, 1.0);
     s.show_page(crate::settings::Settings::pages()[1]);
     s.render();
     save(&s.frame, &dir.join("settings.png"));
 
-    // 5. The tray menu, with thumbnails made from the images above.
+    // 5. The clipboard history panel, with thumbnails made from the images
+    // above. The tray menu image (tray.png) is a real capture instead; see
+    // `__menu-shot`.
     let thumbs = [
         drawn,
         crop(&o.frame, 330, 260, 1070, 600),
-        crop(&desk, 224, 120, 756, 568),
+        crop(&p.frame, 250, 330, 560, 440),
         s.frame.clone(),
     ];
-    tray_menu(&dir.join("tray.png"), &thumbs);
+    history_panel(&dir.join("history.png"), &cfg, &thumbs);
 
     banner(&dir.join("banner.png"))?;
     Ok(())
@@ -455,28 +459,42 @@ fn banner(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Scales `src` to fit a `w` x `h` box (centred, like the real history
-/// thumbnails) on a dark background.
-fn thumbnail(src: &Pixmap, w: u32, h: u32) -> Pixmap {
-    let mut t = Pixmap::new(w, h).expect("thumb");
-    t.fill(tiny_skia::Color::from_rgba8(24, 22, 30, 255));
-    let k = (w as f32 / src.width() as f32).min(h as f32 / src.height() as f32);
-    let ox = (w as f32 - src.width() as f32 * k) / 2.0;
-    let oy = (h as f32 - src.height() as f32 * k) / 2.0;
-    t.draw_pixmap(
-        0,
-        0,
-        src.as_ref(),
-        &tiny_skia::PixmapPaint {
-            quality: tiny_skia::FilterQuality::Bicubic,
-            ..Default::default()
-        },
-        Transform::from_row(k, 0.0, 0.0, k, ox, oy),
-        None,
-    );
-    t
+/// The clipboard history panel, drawn by the panel's own code, with
+/// thumbnails made from the other README images.
+fn history_panel(path: &Path, cfg: &Config, sources: &[Pixmap]) {
+    let labels = [
+        "Today 14:31:52",
+        "Today 14:28:10",
+        "Today 13:05:47",
+        "27 Nov 22:14",
+    ];
+    let items: Vec<_> = sources
+        .iter()
+        .zip(labels)
+        .map(|(src, label)| {
+            let thumb = crate::history::thumbnail(src.width(), src.height(), src.data());
+            let shot = crate::history::Recent {
+                path: std::path::PathBuf::new(),
+                label: label.into(),
+                thumb: Some(thumb),
+            };
+            (shot, Some((src.width(), src.height())))
+        })
+        .collect();
+    let a = Rgb::parse(&cfg.look.accent).unwrap_or(Rgb(255, 111, 145));
+    if let Some(pm) = crate::histwin::render(&items, true, [a.0, a.1, a.2, 255], 1.5, Some(0)) {
+        save(&pm, path);
+    }
 }
 
+#[cfg(windows)]
+fn hline(pm: &mut Pixmap, x: f32, y: f32, w: f32, t: f32, c: [u8; 4]) {
+    if let Some(r) = Rect::from_xywh(x, y, w, t) {
+        pm.fill_rect(r, &paint(c), Transform::identity(), None);
+    }
+}
+
+#[cfg(windows)]
 fn stroke_line(pm: &mut Pixmap, pts: &[(f32, f32)], width: f32, c: [u8; 4]) {
     let mut pb = PathBuilder::new();
     for (i, (x, y)) in pts.iter().enumerate() {
@@ -497,85 +515,34 @@ fn stroke_line(pm: &mut Pixmap, pts: &[(f32, f32)], width: f32, c: [u8; 4]) {
     }
 }
 
-/// A soft drop shadow: a few stacked, growing rounded rectangles.
-fn shadow(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32) {
-    for i in 1..=8 {
-        let g = i as f32 * 2.0;
-        rrect(
-            pm,
-            x - g,
-            y - g + 6.0,
-            w + g * 2.0,
-            h + g * 2.0,
-            r + g,
-            [0, 0, 0, 9],
-        );
-    }
-}
-
-/// A Windows 11 style dark menu frame.
-fn menu_frame(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, u: f32) {
-    shadow(pm, x, y, w, h, 8.0 * u);
-    rrect(
-        pm,
-        x - u,
-        y - u,
-        w + 2.0 * u,
-        h + 2.0 * u,
-        9.0 * u,
-        [70, 68, 76, 255],
-    );
-    rrect(pm, x, y, w, h, 8.0 * u, [44, 43, 48, 255]);
-}
-
-fn hline(pm: &mut Pixmap, x: f32, y: f32, w: f32, t: f32, c: [u8; 4]) {
-    if let Some(r) = Rect::from_xywh(x, y, w, t) {
-        pm.fill_rect(r, &paint(c), Transform::identity(), None);
-    }
-}
-
-enum Row {
-    Item(&'static str, &'static str),
-    Sub(&'static str),
-    Check(&'static str),
-    Sep,
-}
-
-/// The tray menu with the Clipboard history submenu open, above a Windows 11
-/// taskbar on the made-up wallpaper. Items and wording match src/tray.rs.
-fn tray_menu(path: &Path, sources: &[Pixmap]) {
-    let u = 1.5f32;
-    let (w, h) = (1200u32, 720u32);
-    let (wf, hf) = (w as f32, h as f32);
-    let mut pm = wallpaper(w, h);
+/// A Windows 11 style taskbar strip along the bottom of `pm` with the tray
+/// corner: overflow chevron, the bunny and the clock. `u` is the display
+/// scale. Returns the bunny's centre x.
+#[cfg(windows)]
+fn taskbar(pm: &mut Pixmap, u: f32) -> f32 {
+    let (wf, hf) = (pm.width() as f32, pm.height() as f32);
     let mut font = Font::load(None);
-    let fs = 14.0 * u;
-    let lh = font.line_height(fs);
-    let hint = [170, 166, 178, 255];
-    let sep = [64, 62, 70, 255];
-
-    // Taskbar with the tray corner: overflow chevron, the bunny, the clock.
-    let tb = 48.0 * u;
-    hline(&mut pm, 0.0, hf - tb, wf, tb, [30, 29, 36, 255]);
-    hline(&mut pm, 0.0, hf - tb, wf, u, [58, 56, 66, 255]);
+    let tb = menu_shot::TASKBAR as f32 * u;
+    hline(pm, 0.0, hf - tb, wf, tb, [30, 29, 36, 255]);
+    hline(pm, 0.0, hf - tb, wf, u, [58, 56, 66, 255]);
     let ty = hf - tb / 2.0;
-    let cs = 12.5 * u;
+    let cs = 12.0 * u;
     let clock_r = wf - 14.0 * u;
     for (t, yy) in [("14:32", ty - font.line_height(cs)), ("28-11-2026", ty)] {
         let tw = font.measure(t, cs).0;
-        font.draw(&mut pm, t, clock_r - tw, yy, cs, TEXT);
+        font.draw(pm, t, clock_r - tw, yy, cs, TEXT);
     }
     let icon_c = clock_r - font.measure("28-11-2026", cs).0 - 30.0 * u;
     rrect(
-        &mut pm,
-        icon_c - 17.0 * u,
-        ty - 19.0 * u,
-        34.0 * u,
-        38.0 * u,
+        pm,
+        icon_c - 16.0 * u,
+        ty - 18.0 * u,
+        32.0 * u,
+        36.0 * u,
         5.0 * u,
         [255, 255, 255, 22],
     );
-    let isz = (24.0 * u) as u32;
+    let isz = (24.0 * u).round() as u32;
     let logo = crate::logo::rgba_at(isz);
     if let Some(lp) = Pixmap::from_vec(logo, tiny_skia::IntSize::from_wh(isz, isz).expect("size")) {
         pm.draw_pixmap(
@@ -592,7 +559,7 @@ fn tray_menu(path: &Path, sources: &[Pixmap]) {
     }
     let chev_x = icon_c - 40.0 * u;
     stroke_line(
-        &mut pm,
+        pm,
         &[
             (chev_x - 5.0 * u, ty + 2.5 * u),
             (chev_x, ty - 2.5 * u),
@@ -601,189 +568,421 @@ fn tray_menu(path: &Path, sources: &[Pixmap]) {
         1.4 * u,
         TEXT,
     );
+    icon_c
+}
 
-    // Main menu.
-    let rows = [
-        Row::Item("Take a screenshot", "PrintScreen"),
-        Row::Item("Pick a colour", "Alt+Shift+C"),
-        Row::Item("Copy the whole screen", "Ctrl+PrintScreen"),
-        Row::Sep,
-        Row::Sub("Clipboard history"),
-        Row::Sub("Picked colours"),
-        Row::Sep,
-        Row::Item("Open screenshots folder", ""),
-        Row::Sep,
-        Row::Item("Settings...", ""),
-        Row::Item("Reload settings", ""),
-        Row::Check("Start with Windows"),
-        Row::Sep,
-        Row::Item("Quit Snapbun", ""),
-    ];
-    let ih = 30.0 * u;
-    let sh = 9.0 * u;
-    let pad = 4.0 * u;
-    let mw = 310.0 * u;
-    let mh: f32 = pad * 2.0
-        + rows
-            .iter()
-            .map(|r| if matches!(r, Row::Sep) { sh } else { ih })
-            .sum::<f32>();
-    let mx = icon_c - mw + 40.0 * u;
-    let my = hf - tb - mh - 10.0 * u;
-    menu_frame(&mut pm, mx, my, mw, mh, u);
-    let text_x = mx + 38.0 * u;
-    let mut y = my + pad;
-    let mut sub_y = y;
-    for r in &rows {
-        let text_y = y + (ih - lh) / 2.0;
-        match r {
-            Row::Sep => {
-                hline(&mut pm, mx + u, y + sh / 2.0, mw - 2.0 * u, u, sep);
-                y += sh;
-                continue;
-            }
-            Row::Item(t, k) => {
-                font.draw(&mut pm, t, text_x, text_y, fs, TEXT);
-                if !k.is_empty() {
-                    let kw = font.measure(k, fs).0;
-                    font.draw(&mut pm, k, mx + mw - 20.0 * u - kw, text_y, fs, hint);
+/// Photographs the real tray menu for the README: opens it over a made-up
+/// desktop in a window of our own and grabs that window's part of the
+/// screen. Run: `snapbun __menu-shot docs/tray.png`.
+#[cfg(windows)]
+pub fn menu_shot(path: &Path) -> anyhow::Result<()> {
+    crate::platform::follow_system_menu_theme();
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let el = winit::event_loop::EventLoop::new()?;
+    let mut app = menu_shot::App::new(path)?;
+    el.run_app(&mut app)?;
+    app.result
+        .unwrap_or_else(|| Err(anyhow::anyhow!("the window closed before the menu opened")))
+}
+
+#[cfg(not(windows))]
+pub fn menu_shot(_path: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("__menu-shot only works on Windows")
+}
+
+#[cfg(windows)]
+mod menu_shot {
+    use super::*;
+    use anyhow::{Context, anyhow, bail};
+    use std::num::NonZeroU32;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+    use tray_icon::menu::{CheckMenuItem, ContextMenu, Menu, Submenu};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    use winit::application::ApplicationHandler;
+    use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
+    use winit::event::WindowEvent;
+    use winit::event_loop::{ActiveEventLoop, ControlFlow};
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+
+    const W: f64 = 900.0;
+    const H: f64 = 560.0;
+    pub const TASKBAR: f64 = 48.0;
+
+    pub struct App {
+        path: PathBuf,
+        menu: Menu,
+        _autostart: CheckMenuItem,
+        _colors: Submenu,
+        window: Option<Rc<Window>>,
+        _ctx: Option<softbuffer::Context<Rc<Window>>>,
+        surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
+        /// The bunny's centre, in window pixels.
+        icon_x: f32,
+        painted: Option<Instant>,
+        pub result: Option<anyhow::Result<()>>,
+    }
+
+    impl App {
+        pub fn new(path: &Path) -> anyhow::Result<App> {
+            use crate::app::Job;
+            let cfg = Config::default();
+            let keys = [
+                (Job::Capture, cfg.hotkeys.capture.clone()),
+                (Job::Pick, cfg.hotkeys.pick_color.clone()),
+                (Job::FullToClipboard, cfg.hotkeys.full_to_clipboard.clone()),
+            ];
+            let (menu, autostart, colors) = crate::tray::build_menu(&keys, true)?;
+            let picked = [
+                Rgb(255, 111, 145),
+                Rgb(30, 136, 229),
+                Rgb(67, 160, 71),
+                Rgb(253, 216, 53),
+                Rgb(142, 36, 170),
+            ];
+            crate::tray::fill_colors(&colors, &picked, cfg.picker.uppercase_hex);
+            Ok(App {
+                path: path.to_path_buf(),
+                menu,
+                _autostart: autostart,
+                _colors: colors,
+                window: None,
+                _ctx: None,
+                surface: None,
+                icon_x: 0.0,
+                painted: None,
+                result: None,
+            })
+        }
+
+        fn paint(&mut self) {
+            let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
+                return;
+            };
+            let size = window.inner_size();
+            let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
+            else {
+                return;
+            };
+            let mut pm = wallpaper(size.width, size.height);
+            self.icon_x = taskbar(&mut pm, window.scale_factor() as f32);
+            if surface.resize(w, h).is_ok()
+                && let Ok(mut buf) = surface.buffer_mut()
+            {
+                for (d, s) in buf.iter_mut().zip(pm.pixels()) {
+                    *d = (s.red() as u32) << 16 | (s.green() as u32) << 8 | s.blue() as u32;
                 }
+                let _ = buf.present();
             }
-            Row::Sub(t) => {
-                if *t == "Clipboard history" {
-                    sub_y = y;
-                    rrect(
-                        &mut pm,
-                        mx + pad,
-                        y,
-                        mw - pad * 2.0,
-                        ih,
-                        4.0 * u,
-                        [255, 255, 255, 18],
+        }
+
+        fn shoot(&mut self) -> anyhow::Result<()> {
+            let window = self.window.clone().context("no window")?;
+            let hwnd = match window.window_handle()?.as_raw() {
+                RawWindowHandle::Win32(h) => h.hwnd.get(),
+                _ => bail!("not a Win32 window"),
+            };
+            let k = window.scale_factor();
+            let tid = unsafe { GetCurrentThreadId() };
+
+            // First open it out of the way, only to learn its size.
+            let menus = self.show(hwnd, tid, (8.0, 8.0), None)?;
+            let m = menus.first().context("the menu did not open")?;
+            let (mw, mh) = ((m.right - m.left) as f64 / k, (m.bottom - m.top) as f64 / k);
+
+            // Then where Windows puts a tray menu: its bottom-right corner
+            // just above the tray icon.
+            let wh = window.inner_size().height as f64 / k;
+            let x = self.icon_x as f64 / k + 16.0 - mw;
+            let y = wh - TASKBAR - 12.0 - mh;
+            self.show(hwnd, tid, (x, y), Some((self.path.clone(), k)))?;
+            Ok(())
+        }
+
+        /// Shows the menu at `pos` (logical, in the window) while a worker
+        /// thread measures or saves it and then closes it. A menu closes as
+        /// soon as another window takes the focus, so this tries a few times.
+        fn show(
+            &self,
+            hwnd: isize,
+            tid: u32,
+            pos: (f64, f64),
+            save: Option<(PathBuf, f64)>,
+        ) -> anyhow::Result<Vec<RECT>> {
+            for _ in 0..5 {
+                let work = worker(hwnd, tid, save.clone());
+                unsafe {
+                    self.menu.show_context_menu_for_hwnd(
+                        hwnd,
+                        Some(LogicalPosition::new(pos.0, pos.1).into()),
                     );
                 }
-                font.draw(&mut pm, t, text_x, text_y, fs, TEXT);
-                let (cx, cy) = (mx + mw - 22.0 * u, y + ih / 2.0);
-                stroke_line(
-                    &mut pm,
-                    &[
-                        (cx - 2.5 * u, cy - 5.0 * u),
-                        (cx + 2.5 * u, cy),
-                        (cx - 2.5 * u, cy + 5.0 * u),
-                    ],
-                    1.2 * u,
-                    TEXT,
-                );
+                let result = work
+                    .join()
+                    .map_err(|_| anyhow!("the capture thread failed"))?;
+                if let Some(menus) = result? {
+                    return Ok(menus);
+                }
+                thread::sleep(Duration::from_millis(300));
             }
-            Row::Check(t) => {
-                let (cx, cy) = (mx + 20.0 * u, y + ih / 2.0);
-                stroke_line(
-                    &mut pm,
-                    &[
-                        (cx - 5.0 * u, cy),
-                        (cx - 1.5 * u, cy + 3.5 * u),
-                        (cx + 5.5 * u, cy - 4.5 * u),
-                    ],
-                    1.4 * u,
-                    TEXT,
-                );
-                font.draw(&mut pm, t, text_x, text_y, fs, TEXT);
-            }
+            bail!("the menu kept closing (did another window take the focus?)")
         }
-        y += ih;
     }
 
-    // Clipboard history submenu, opened to the left because the tray sits
-    // in the screen's corner.
-    let (tw, th) = (48.0 * u, 32.0 * u);
-    let sih = th + 10.0 * u;
-    let labels = [
-        "Today 14:31:52",
-        "Today 14:28:10",
-        "Today 13:05:47",
-        "27 Nov 22:14",
-    ];
-    let sw = 250.0 * u;
-    let shh = pad * 2.0 + sih * labels.len() as f32 + sh + ih;
-    let sx = mx - sw + 2.0 * u;
-    let sy = sub_y - pad;
-    menu_frame(&mut pm, sx, sy, sw, shh, u);
-    let label_x = sx + 28.0 * u + tw;
-    let mut y = sy + pad;
-    for (i, label) in labels.iter().enumerate() {
-        if i == 0 {
-            rrect(
-                &mut pm,
-                sx + pad,
-                y,
-                sw - pad * 2.0,
-                sih,
-                4.0 * u,
-                [255, 255, 255, 18],
-            );
+    impl ApplicationHandler for App {
+        fn resumed(&mut self, el: &ActiveEventLoop) {
+            if self.window.is_some() {
+                return;
+            }
+            use winit::platform::windows::WindowAttributesExtWindows;
+            let mut attrs = WindowAttributes::default()
+                .with_title("menu shot")
+                .with_decorations(false)
+                .with_resizable(false)
+                .with_visible(false)
+                .with_window_level(WindowLevel::AlwaysOnTop)
+                .with_skip_taskbar(true)
+                .with_inner_size(LogicalSize::new(W, H));
+            // Against the right edge of the main monitor, so the colour
+            // submenu has to open to the left, as it does from the real tray.
+            if let Some(m) = el.primary_monitor() {
+                let k = m.scale_factor();
+                let x = m.position().x + m.size().width as i32 - (W * k).round() as i32;
+                let y = m.position().y + ((m.size().height as f64 - H * k) / 2.0) as i32;
+                attrs = attrs.with_position(PhysicalPosition::new(x, y));
+            }
+            let window = match el.create_window(attrs) {
+                Ok(w) => Rc::new(w),
+                Err(e) => {
+                    self.result = Some(Err(e.into()));
+                    el.exit();
+                    return;
+                }
+            };
+            crate::platform::no_window_transitions(&window);
+            let ctx = softbuffer::Context::new(window.clone()).ok();
+            self.surface = ctx
+                .as_ref()
+                .and_then(|c| softbuffer::Surface::new(c, window.clone()).ok());
+            self._ctx = ctx;
+            window.set_visible(true);
+            window.request_redraw();
+            self.window = Some(window);
         }
-        if let Some(src) = sources.get(i) {
-            let t = thumbnail(src, tw as u32, th as u32);
-            pm.draw_pixmap(
-                (sx + 14.0 * u) as i32,
-                (y + (sih - th) / 2.0) as i32,
-                t.as_ref(),
-                &tiny_skia::PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
-        }
-        font.draw(&mut pm, label, label_x, y + (sih - lh) / 2.0, fs, TEXT);
-        y += sih;
-    }
-    hline(&mut pm, sx + u, y + sh / 2.0, sw - 2.0 * u, u, sep);
-    y += sh;
-    font.draw(
-        &mut pm,
-        "Open the folder",
-        label_x,
-        y + (ih - lh) / 2.0,
-        fs,
-        TEXT,
-    );
 
-    // Mouse pointer resting on the newest shot.
-    let (px, py) = (sx + sw * 0.8, sy + pad + sih * 0.55);
-    let s = u * 1.1;
-    let arrow = [
-        (0.0, 0.0),
-        (0.0, 17.0),
-        (4.0, 13.0),
-        (7.0, 19.5),
-        (9.5, 18.5),
-        (6.5, 12.0),
-        (12.0, 12.0),
-    ];
-    let mut pb = PathBuilder::new();
-    for (i, (ax, ay)) in arrow.iter().enumerate() {
-        let (qx, qy) = (px + ax * s, py + ay * s);
-        if i == 0 {
-            pb.move_to(qx, qy);
-        } else {
-            pb.line_to(qx, qy);
+        fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+            match event {
+                WindowEvent::RedrawRequested => {
+                    self.paint();
+                    if self.painted.is_none() {
+                        self.painted = Some(Instant::now());
+                    }
+                }
+                WindowEvent::CloseRequested => el.exit(),
+                _ => {}
+            }
+        }
+
+        fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            let Some(t) = self.painted else { return };
+            if self.result.is_some() {
+                el.exit();
+                return;
+            }
+            // Give the window a moment to be on screen.
+            let ready = t + Duration::from_millis(400);
+            if Instant::now() < ready {
+                el.set_control_flow(ControlFlow::WaitUntil(ready));
+                return;
+            }
+            self.result = Some(self.shoot());
+            el.exit();
         }
     }
-    pb.close();
-    if let Some(p) = pb.finish() {
-        pm.fill_path(
-            &p,
-            &paint([255, 255, 255, 255]),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-        let st = tiny_skia::Stroke {
-            width: 1.2 * u,
-            line_join: tiny_skia::LineJoin::Round,
-            ..Default::default()
+
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
+        let out = unsafe { &mut *(data as *mut Vec<(isize, RECT)>) };
+        let mut class = [0u16; 32];
+        let n = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), 32) } as usize;
+        let mut r: RECT = unsafe { std::mem::zeroed() };
+        if String::from_utf16_lossy(&class[..n]) == "#32768"
+            && unsafe { IsWindowVisible(hwnd) } != 0
+            && unsafe { GetWindowRect(hwnd, &mut r) } != 0
+        {
+            out.push((hwnd as isize, r));
+        }
+        1
+    }
+
+    /// The open pop-up menus of thread `tid`, bottom-most (the main menu) first.
+    fn menu_windows(tid: u32) -> Vec<(isize, RECT)> {
+        let mut out: Vec<(isize, RECT)> = Vec::new();
+        unsafe {
+            EnumThreadWindows(tid, Some(collect), &mut out as *mut _ as LPARAM);
+        }
+        // EnumThreadWindows lists the top-most first.
+        out.reverse();
+        out
+    }
+
+    /// Waits for the menu to finish fading in, then measures it or (with
+    /// `save`) opens the colour submenu and saves the picture, and closes
+    /// the menu again. Returns the menus' screen rectangles, or None when
+    /// the menu never opened.
+    fn worker(
+        hwnd: isize,
+        tid: u32,
+        save: Option<(PathBuf, f64)>,
+    ) -> JoinHandle<anyhow::Result<Option<Vec<RECT>>>> {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(700));
+            let result = (|| {
+                if menu_windows(tid).is_empty() {
+                    return Ok(None);
+                }
+                if let Some((path, k)) = &save {
+                    open_colours(tid);
+                    let rects =
+                        || -> Vec<RECT> { menu_windows(tid).into_iter().map(|m| m.1).collect() };
+                    let menus = rects();
+                    if menus.is_empty() {
+                        return Ok(None);
+                    }
+                    let (w, h, rgba) = grab_window(hwnd, &menus, *k)?;
+                    // Something took the focus and closed the menu while we looked.
+                    let same = |a: &RECT, b: &RECT| {
+                        (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
+                    };
+                    let after = rects();
+                    if after.len() != menus.len()
+                        || !after.iter().zip(&menus).all(|(a, b)| same(a, b))
+                    {
+                        return Ok(None);
+                    }
+                    crate::output::write_png(path, w, h, &rgba)?;
+                    return Ok(Some(menus));
+                }
+                Ok(Some(menu_windows(tid).into_iter().map(|m| m.1).collect()))
+            })();
+            for _ in 0..20 {
+                if menu_windows(tid).is_empty() {
+                    break;
+                }
+                unsafe {
+                    PostMessageW(hwnd as HWND, WM_CANCELMODE, 0, 0);
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            result
+        })
+    }
+
+    /// Opens "Picked colours" by telling our own menu window to select it
+    /// and open it, the way it does on hover (the real mouse and keyboard
+    /// are left alone).
+    fn open_colours(tid: u32) {
+        let Some((menu, _)) = menu_windows(tid).first().copied() else {
+            return;
         };
-        pm.stroke_path(&p, &paint([0, 0, 0, 255]), &st, Transform::identity(), None);
+        // Menu window messages, not in the SDK headers.
+        const MN_SELECTITEM: u32 = 0x01E5;
+        const MN_OPENHIERARCHY: u32 = 0x01E3;
+        // Position 5 counts the separator above "Clipboard history...".
+        unsafe {
+            SendMessageW(menu as HWND, MN_SELECTITEM, 5, 0);
+            SendMessageW(menu as HWND, MN_OPENHIERARCHY, 0, 0);
+        }
+        thread::sleep(Duration::from_millis(600));
     }
 
-    save(&pm, path);
+    /// Grabs our window's part of the screen, cropped around the menus.
+    /// Refuses when the menus (with room for their shadow) are not fully
+    /// over our window, or another window covers it, so nothing of the real
+    /// desktop gets in.
+    fn grab_window(hwnd: isize, menus: &[RECT], k: f64) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+        let mut wr: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetWindowRect(hwnd as HWND, &mut wr) } == 0 {
+            bail!("could not read the window position");
+        }
+        let inset = 2;
+        let (l, t, r, b) = (
+            wr.left + inset,
+            wr.top + inset,
+            wr.right - inset,
+            wr.bottom - inset,
+        );
+        let ml = menus.iter().map(|m| m.left).min().context("no menu")?;
+        let mt = menus.iter().map(|m| m.top).min().context("no menu")?;
+        let mr = menus.iter().map(|m| m.right).max().context("no menu")?;
+        let mb = menus.iter().map(|m| m.bottom).max().context("no menu")?;
+        let pad = (24.0 * k) as i32;
+        if ml - pad < l || mt - pad < t || mr + pad > r || mb + pad > b {
+            bail!("the menu is not fully inside the window, not saving");
+        }
+        // From a little above-left of the menus to the window's bottom-right
+        // corner, so the tray corner of the taskbar is in the picture.
+        let margin = (56.0 * k) as i32;
+        let (cl, ct) = ((ml - margin).max(l), (mt - margin).max(t));
+        for (x, y) in [(cl, ct), (r - 1, ct), (cl, b - 1), (r - 1, b - 1)] {
+            let on = unsafe { WindowFromPoint(POINT { x, y }) };
+            if on as isize != hwnd {
+                bail!("another window covers part of the picture, not saving");
+            }
+        }
+        let (w, h) = (r - cl, b - ct);
+        let rgba = grab(cl, ct, w, h)?;
+        Ok((w as u32, h as u32, rgba))
+    }
+
+    /// One rectangle of the screen as RGBA, with layered windows (the menu's
+    /// shadow) included.
+    fn grab(x: i32, y: i32, w: i32, h: i32) -> anyhow::Result<Vec<u8>> {
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            if screen.is_null() {
+                bail!("GetDC failed");
+            }
+            let mem = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(mem, bmp as _);
+            let ok = BitBlt(mem, 0, 0, w, h, screen, x, y, SRCCOPY | CAPTUREBLT);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = w;
+            info.bmiHeader.biHeight = -h;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let lines = GetDIBits(
+                mem,
+                bmp,
+                0,
+                h as u32,
+                buf.as_mut_ptr() as _,
+                &mut info,
+                DIB_RGB_COLORS,
+            );
+            SelectObject(mem, old);
+            DeleteObject(bmp as _);
+            DeleteDC(mem);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            if ok == 0 || lines == 0 {
+                bail!("screen copy failed");
+            }
+            for px in buf.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+            Ok(buf)
+        }
+    }
 }

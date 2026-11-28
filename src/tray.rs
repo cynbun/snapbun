@@ -29,36 +29,67 @@ pub struct Tray {
     colors: Submenu,
 }
 
+/// The tray menu itself, also used by `__menu-shot` for the README image.
+/// `keys` holds the hotkey each job really got, so the menu never shows a
+/// dead shortcut. Returns the menu, its "Start with Windows" item and the
+/// colour submenu.
+pub fn build_menu(
+    keys: &[(Job, String)],
+    autostart_on: bool,
+) -> anyhow::Result<(Menu, CheckMenuItem, Submenu)> {
+    let key = |j: Job| keys.iter().find(|(x, _)| *x == j).map(|(_, k)| k.clone());
+    let label = |text: &str, j: Job| match key(j) {
+        Some(k) => format!("{text}\t{k}"),
+        None => text.to_string(),
+    };
+    let menu = Menu::new();
+    let colors = Submenu::new("Picked colours", true);
+    let item = |id: &str, text: String| MenuItem::with_id(id, text, true, None);
+    let autostart =
+        CheckMenuItem::with_id("autostart", "Start with Windows", true, autostart_on, None);
+    menu.append_items(&[
+        &item("capture", label("Take a screenshot", Job::Capture)),
+        &item("pick", label("Pick a colour", Job::Pick)),
+        &item("full", label("Copy the whole screen", Job::FullToClipboard)),
+        &PredefinedMenuItem::separator(),
+        &item("histwin", "Clipboard history...".into()),
+        &colors,
+        &PredefinedMenuItem::separator(),
+        &item("folder", "Open screenshots folder".into()),
+        &PredefinedMenuItem::separator(),
+        &item("settings", "Settings...".into()),
+        &item("updates", "Check for updates".into()),
+        &item("reload", "Reload settings".into()),
+        &autostart,
+        &PredefinedMenuItem::separator(),
+        &item("quit", format!("Quit {}", brand::NAME)),
+    ])?;
+    Ok((menu, autostart, colors))
+}
+
+/// Refills the colour submenu (newest first).
+pub fn fill_colors(sub: &Submenu, colors: &[crate::color::Rgb], upper_hex: bool) {
+    while sub.remove_at(0).is_some() {}
+    if colors.is_empty() {
+        let _ = sub.append(&MenuItem::new("Nothing picked yet", false, None));
+    }
+    for c in colors {
+        let hex = c.hex(upper_hex);
+        let _ = sub.append(&IconMenuItem::with_id(
+            format!("color:{hex}"),
+            &hex,
+            true,
+            swatch(*c),
+            None,
+        ));
+    }
+}
+
 impl Tray {
     /// `keys` holds the hotkey each job really got, so the menu never shows a dead shortcut.
     pub fn new(keys: &[(Job, String)], autostart_on: bool) -> anyhow::Result<Tray> {
         let key = |j: Job| keys.iter().find(|(x, _)| *x == j).map(|(_, k)| k.clone());
-        let label = |text: &str, j: Job| match key(j) {
-            Some(k) => format!("{text}\t{k}"),
-            None => text.to_string(),
-        };
-        let menu = Menu::new();
-        let colors = Submenu::new("Picked colours", true);
-        let item = |id: &str, text: String| MenuItem::with_id(id, text, true, None);
-        let autostart =
-            CheckMenuItem::with_id("autostart", "Start with Windows", true, autostart_on, None);
-        menu.append_items(&[
-            &item("capture", label("Take a screenshot", Job::Capture)),
-            &item("pick", label("Pick a colour", Job::Pick)),
-            &item("full", label("Copy the whole screen", Job::FullToClipboard)),
-            &PredefinedMenuItem::separator(),
-            &item("histwin", "Clipboard history...".into()),
-            &colors,
-            &PredefinedMenuItem::separator(),
-            &item("folder", "Open screenshots folder".into()),
-            &PredefinedMenuItem::separator(),
-            &item("settings", "Settings...".into()),
-            &item("updates", "Check for updates".into()),
-            &item("reload", "Reload settings".into()),
-            &autostart,
-            &PredefinedMenuItem::separator(),
-            &item("quit", format!("Quit {}", brand::NAME)),
-        ])?;
+        let (menu, autostart, colors) = build_menu(keys, autostart_on)?;
         let (w, h, rgba) = crate::logo::rgba(32);
         let icon = tray_icon::Icon::from_rgba(rgba, w, h)?;
         let tip = match key(Job::Capture) {
@@ -98,6 +129,11 @@ impl Tray {
     pub fn set_autostart_checked(&self, on: bool) {
         self.autostart.set_checked(on);
     }
+
+    /// Refill the colour submenu (newest first).
+    pub fn refresh(&self, colors: &[crate::color::Rgb], upper_hex: bool) {
+        fill_colors(&self.colors, colors, upper_hex);
+    }
 }
 
 /// A small colour square with a thin border, for the colour menu.
@@ -115,26 +151,4 @@ fn swatch(c: crate::color::Rgb) -> Option<MenuIcon> {
         }
     }
     MenuIcon::from_rgba(px, n, n).ok()
-}
-
-impl Tray {
-    /// Refill the colour submenu (newest first).
-    pub fn refresh(&self, colors: &[crate::color::Rgb], upper_hex: bool) {
-        while self.colors.remove_at(0).is_some() {}
-        if colors.is_empty() {
-            let _ = self
-                .colors
-                .append(&MenuItem::new("Nothing picked yet", false, None));
-        }
-        for c in colors {
-            let hex = c.hex(upper_hex);
-            let _ = self.colors.append(&IconMenuItem::with_id(
-                format!("color:{hex}"),
-                &hex,
-                true,
-                swatch(*c),
-                None,
-            ));
-        }
-    }
 }

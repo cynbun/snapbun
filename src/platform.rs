@@ -449,7 +449,10 @@ pub fn follow_system_menu_theme() {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-        let name: Vec<u16> = "uxtheme.dll".encode_utf16().chain(std::iter::once(0)).collect();
+        let name: Vec<u16> = "uxtheme.dll"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let lib = LoadLibraryW(name.as_ptr());
         if lib.is_null() {
             return;

@@ -200,7 +200,10 @@ pub fn fill_missing_thumbs() {
         if ok {
             continue;
         }
-        if let Some((w, h, rgba)) = std::fs::read(&path).ok().and_then(|b| crate::output::decode_png(&b).ok()) {
+        if let Some((w, h, rgba)) = std::fs::read(&path)
+            .ok()
+            .and_then(|b| crate::output::decode_png(&b).ok())
+        {
             let _ = crate::output::write_png(&tp, THUMB_W, THUMB_H, &thumbnail(w, h, &rgba));
         }
     }

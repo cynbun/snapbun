@@ -50,11 +50,18 @@ Shift+Print Screen is the quick version: pick an area, window or monitor and it'
 
 ### The tray
 
-<p align="center">
-  <img src="docs/tray.png" alt="Snapbun tray menu with the clipboard history open" width="80%">
-</p>
+<table>
+  <tr>
+    <td width="50%"><img src="docs/tray.png" alt="Snapbun tray menu with Picked colours open"></td>
+    <td width="50%"><img src="docs/history.png" alt="Clipboard history panel"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Tray menu.</b> The real Windows menu, so it follows your dark or light theme. <b>Picked colours</b> lists the colours you picked as swatches; click one to copy it again.</td>
+    <td valign="top"><b>Clipboard history.</b> <b>Clipboard history...</b> opens this panel with big thumbnails of your last shots. Click one to copy it again.</td>
+  </tr>
+</table>
 
-Left-click the bunny for a screenshot. Right-click it for the menu. **Clipboard history** shows your last shots as thumbnails; click one to copy it again. **Picked colours** does the same for colours. Everything you copy is also kept in a history folder (200 shots or 500 MB, oldest go first), so a shot isn't lost when you copy something else.
+Left-click the bunny for a screenshot. Right-click it for the menu. Everything you copy is also kept in a history folder (200 shots or 500 MB, oldest go first), so a shot isn't lost when you copy something else.
 
 ### Light and quiet
 
@@ -113,6 +120,8 @@ In text, Enter starts a new line and Esc or Ctrl+Enter finishes.
 
 ## Install
 
+Downloads are on the [releases page](https://github.com/cynbun/snapbun/releases/latest).
+
 ### Windows
 
 Run `snapbun-<version>-setup.exe`. It installs for your user only and doesn't ask for admin. It asks where to install (default `%LOCALAPPDATA%\Programs\Snapbun`) and where to save screenshots (default `Pictures\Screenshots`; recordings go in a `Recordings` folder inside it). Then you can tick:
@@ -120,6 +129,14 @@ Run `snapbun-<version>-setup.exe`. It installs for your user only and doesn't as
 - Start with Windows.
 - Let Snapbun use the Print Screen key. Windows 11 normally sends Print Screen to the Snipping Tool. You can change this back any time in Windows' Settings > Accessibility > Keyboard. If you skip it, Snapbun tells you once with a small notice, and Snapbun's Settings > Hotkeys has a "Turn it off" button.
 - A desktop shortcut, and adding `snapbun` to PATH so it works in a terminal. Both are off by default.
+
+Updates: Settings > General can check for new versions and install them for you. It checks once a day and only tells you; installing on its own is off until you turn it on.
+
+### Windows, portable
+
+Prefer not to install? Unzip `snapbun-<version>-portable.zip` anywhere and run `snapbun.exe`. Because of the `portable.txt` file in that folder, settings, picked colours and the clipboard history stay in a `snapbun-data` folder right there instead of your user profile, so the whole folder can move to another PC or a USB stick. Delete `portable.txt` to switch back to the normal locations. Updates there are a matter of unzipping the new version over the old one.
+
+To check a download, compare it with `SHA256SUMS.txt` on the release page.
 
 ### Linux
 
@@ -204,11 +221,12 @@ powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1
 
 This writes `dist\snapbun-<version>-setup.exe`.
 
-The images in `docs/` are drawn by the app's own UI code on a made-up desktop, so they never contain anything from a real screen. To redraw them after changing the look:
+The images in `docs/` are drawn by the app's own UI code on a made-up desktop, so they never contain anything from a real screen. The tray menu is the exception: Windows draws that one, so `__menu-shot` opens the real menu over the same made-up desktop in a window of its own and saves only that window's part of the screen. To redraw them after changing the look:
 
 ```sh
 cargo build
 ./target/debug/snapbun __readme-art docs
+./target/debug/snapbun __menu-shot docs/tray.png   # Windows only
 ```
 
 ## Renaming
