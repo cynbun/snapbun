@@ -1,0 +1,631 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![allow(clippy::field_reassign_with_default, clippy::too_many_arguments)]
+
+mod app;
+mod blur;
+mod brand;
+mod capture;
+mod color;
+mod config;
+mod font;
+mod history;
+mod icons;
+mod keys;
+mod logo;
+mod output;
+mod overlay;
+mod platform;
+mod shapes;
+mod store;
+#[cfg(windows)]
+mod tray;
+
+use app::{App, Job, Leftover};
+use config::Config;
+
+fn help() -> String {
+    let c = Config::default();
+    format!(
+        "{name} {ver}: {tag}
+
+Usage:
+  {bin}                 run in the background and listen for hotkeys
+  {bin} capture         open the screenshot overlay now
+  {bin} pick            open the colour picker now
+  {bin} full            copy the whole screen to the clipboard
+  {bin} colors          list picked colours (newest first)
+  {bin} history         list clipboard history  (history open | history clear)
+  {bin} settings        open the settings file  (settings path: just print it)
+  {bin} autostart on    start with the system   (autostart off)
+  {bin} doctor          check that hotkeys, capture and clipboard work here
+  {bin} --help | --version
+
+Default hotkeys:
+  {cap:<20} screenshot
+  {pick:<20} colour picker
+  {full:<20} whole screen to clipboard
+
+In the overlay:
+  drag to select, click to take the whole monitor, drag the edges to resize
+  P pen  L line  A arrow  R rectangle  E ellipse  M highlighter  T text
+  B pixelate  N numbered steps  I eyedropper  C colours  F filled shapes
+  mouse wheel: size    Shift: straight lines and squares
+  arrows: nudge the selection (Shift: 10 px, Ctrl: resize)
+  text: Enter for a new line, Esc or Ctrl+Enter to finish
+  Enter or Ctrl+C: copy    Ctrl+S: save    Ctrl+Shift+S: save as
+  Ctrl+Z / Ctrl+Y: undo / redo    right-click: drop the tool
+  Esc: back out step by step (asks once before throwing away drawings)
+  middle-click: close right away
+  the sliders button sets how dark and blurry the outside is
+
+Colour picker:
+  click: copy hex    right-click: copy rgb()    Shift+click: keep picking
+  1-9: copy from history    arrows: move one pixel    wheel: zoom
+
+Everything is configurable in the settings file.
+",
+        name = brand::NAME,
+        ver = env!("CARGO_PKG_VERSION"),
+        tag = brand::TAGLINE,
+        bin = brand::BIN,
+        cap = c.hotkeys.capture,
+        pick = c.hotkeys.pick_color,
+        full = c.hotkeys.full_to_clipboard,
+    )
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    if !cmd.is_empty() {
+        platform::attach_console();
+    }
+    let code = match cmd {
+        "" | "daemon" | "run" => run_daemon(),
+        "capture" | "shot" => run_once(Job::Capture),
+        "pick" | "picker" => run_once(Job::Pick),
+        "full" => run_once(Job::FullToClipboard),
+        "colors" | "colours" => list_colors(),
+        "history" => history_cmd(args.get(1).map(String::as_str)),
+        "settings" | "config" => settings_cmd(args.get(1).map(String::as_str)),
+        "autostart" => autostart_cmd(args.get(1).map(String::as_str)),
+        "doctor" => doctor(),
+        "__assets" => match logo::write_assets(std::path::Path::new(
+            args.get(1).map(String::as_str).unwrap_or("assets"),
+        )) {
+            Ok(()) => 0,
+            Err(e) => fail(&format!("{e:#}")),
+        },
+        "__hold" => hold_cmd(
+            args.get(1).map(String::as_str),
+            args.get(2).map(String::as_str),
+        ),
+        "__preview" => preview(args.get(1).map(String::as_str).unwrap_or("preview")),
+        "-h" | "--help" | "help" => {
+            print!("{}", help());
+            0
+        }
+        "-V" | "--version" | "version" => {
+            println!("{} {}", brand::NAME, env!("CARGO_PKG_VERSION"));
+            0
+        }
+        other => fail(&format!(
+            "unknown command \"{other}\". Try `{} --help`.",
+            brand::BIN
+        )),
+    };
+    std::process::exit(code);
+}
+
+fn fail(msg: &str) -> i32 {
+    eprintln!("{}: {msg}", brand::BIN);
+    1
+}
+
+fn run_once(job: Job) -> i32 {
+    let cfg = Config::load();
+    let el = match app::build_event_loop() {
+        Ok(el) => el,
+        Err(e) => return fail(&format!("can't start a window: {e:#}")),
+    };
+    let mut app = App::new(cfg, Some(job));
+    if let Err(e) = el.run_app(&mut app) {
+        return fail(&format!("{e}"));
+    }
+    keep_clipboard(std::mem::replace(&mut app.leftover, Leftover::Nothing));
+    0
+}
+
+/// Linux clipboards belong to a running program. After a one-shot copy we
+/// stay alive in the background until something else is copied.
+fn keep_clipboard(left: Leftover) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let (kind, bytes) = match &left {
+            Leftover::Image(w, h, rgba) => match output::encode_png(*w, *h, rgba) {
+                Ok(png) => ("image", png),
+                Err(_) => return,
+            },
+            Leftover::Text(t) => ("text", t.clone().into_bytes()),
+            Leftover::Nothing => return,
+        };
+        // Hand the data to a background copy of ourselves, so a terminal or
+        // compositor bind gets control back right away.
+        let path = config::data_dir().join(format!("hold-{}.tmp", std::process::id()));
+        let _ = std::fs::create_dir_all(config::data_dir());
+        if std::fs::write(&path, &bytes).is_ok()
+            && let Ok(exe) = std::env::current_exe()
+            && std::process::Command::new(exe)
+                .arg("__hold")
+                .arg(kind)
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .process_group(0)
+                .spawn()
+                .is_ok()
+        {
+            return;
+        }
+        let _ = std::fs::remove_file(&path);
+        eprintln!(
+            "Keeping the copied {kind} on the clipboard until something else is copied (Ctrl+C to stop)."
+        );
+        hold(left);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = left;
+}
+
+/// Linux: serve the clipboard until another program takes it over.
+#[cfg(target_os = "linux")]
+fn hold(left: Leftover) {
+    let clip = output::Clip::new();
+    match left {
+        Leftover::Image(w, h, rgba) => clip.hold_image(w, h, rgba),
+        Leftover::Text(t) => clip.hold_text(t),
+        Leftover::Nothing => {}
+    }
+}
+
+/// Background helper started by `keep_clipboard`.
+fn hold_cmd(kind: Option<&str>, path: Option<&str>) -> i32 {
+    let (Some(kind), Some(path)) = (kind, path) else {
+        return 1;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return 1;
+    };
+    let _ = std::fs::remove_file(path);
+    #[cfg(target_os = "linux")]
+    {
+        let left = if kind == "image" {
+            match output::decode_png(&bytes) {
+                Ok((w, h, rgba)) => Leftover::Image(w, h, rgba),
+                Err(_) => return 1,
+            }
+        } else {
+            Leftover::Text(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        hold(left);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (kind, bytes);
+    0
+}
+
+fn run_daemon() -> i32 {
+    let cfg = Config::load();
+    if platform::is_wayland() {
+        // Wayland gives apps no global hotkeys (XWayland ones only fire while an
+        // X11 window has focus), so the compositor has to call us instead.
+        println!(
+            "On Wayland, {name} doesn't need to run in the background. Bind keys in your compositor instead.
+For Hyprland, add to ~/.config/hypr/hyprland.conf:
+
+    bind = , Print, exec, {bin} capture
+    bind = SHIFT, Print, exec, {bin} pick
+    bind = CTRL, Print, exec, {bin} full
+",
+            name = brand::NAME,
+            bin = brand::BIN
+        );
+        return 0;
+    }
+    let el = match app::build_event_loop() {
+        Ok(el) => el,
+        Err(e) => return fail(&format!("can't start: {e:#}")),
+    };
+    let mut app = App::new(cfg.clone(), None);
+    let problems = app.register_hotkeys(&el.create_proxy());
+
+    #[cfg(windows)]
+    {
+        if cfg
+            .hotkeys
+            .capture
+            .to_ascii_lowercase()
+            .contains("printscreen")
+        {
+            offer_printscreen_fix();
+        }
+        match tray::Tray::new(&app.labels, platform::autostart_enabled()) {
+            Ok(t) => app.set_tray(t),
+            Err(e) => eprintln!("{}: no tray icon: {e:#}", brand::BIN),
+        }
+    }
+
+    for p in &problems {
+        platform::debug(p);
+    }
+    if !problems.is_empty() {
+        let mut msg = problems.join("\n");
+        if platform::is_wayland() {
+            msg.push_str(&format!(
+                "\n\nOn Wayland, bind keys in your compositor instead, for example in hyprland.conf:\n  bind = , Print, exec, {bin} capture\n  bind = SHIFT, Print, exec, {bin} pick",
+                bin = brand::BIN
+            ));
+        } else {
+            msg.push_str(&format!(
+                "\n\nChange the keys in {} and start {} again.",
+                config::config_path().display(),
+                brand::NAME
+            ));
+        }
+        if app_has_no_hotkeys(&problems) && !cfg!(windows) {
+            eprintln!("{}: {msg}", brand::BIN);
+            return 1;
+        }
+        platform::notify(brand::NAME, &msg);
+    } else {
+        let key = |j: Job| {
+            app.labels
+                .iter()
+                .find(|(x, _)| *x == j)
+                .map(|(_, k)| k.as_str())
+                .unwrap_or("-")
+        };
+        eprintln!(
+            "{} is running. {} for a screenshot, {} for the colour picker.",
+            brand::NAME,
+            key(Job::Capture),
+            key(Job::Pick)
+        );
+    }
+
+    platform::trim_memory();
+    if let Err(e) = el.run_app(&mut app) {
+        return fail(&format!("{e}"));
+    }
+    0
+}
+
+fn app_has_no_hotkeys(problems: &[String]) -> bool {
+    problems
+        .iter()
+        .any(|p| p.starts_with("Global hotkeys aren't available"))
+}
+
+#[cfg(windows)]
+fn offer_printscreen_fix() {
+    if platform::printscreen_taken_by_windows() != Some(true) {
+        return;
+    }
+    let marker = config::data_dir().join("printscreen-asked");
+    if marker.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(config::data_dir());
+    let _ = std::fs::write(&marker, "asked");
+    let yes = platform::ask(
+        brand::NAME,
+        &format!(
+            "Windows is using the Print Screen key to open the Snipping Tool, so {name} won't get it.\n\n\
+             Turn that Windows setting off now? You can change it back any time under\n\
+             Settings > Accessibility > Keyboard > \"Use the Print screen key to open screen capture\".\n\n\
+             You may need to sign out and back in before it takes effect.",
+            name = brand::NAME
+        ),
+    );
+    if yes && !platform::release_printscreen() {
+        platform::notify(
+            brand::NAME,
+            "Couldn't change the setting. You can turn it off by hand in Settings > Accessibility > Keyboard.",
+        );
+    }
+}
+
+fn list_colors() -> i32 {
+    let s = store::Store::load();
+    if s.picked.is_empty() {
+        println!(
+            "No colours picked yet. Use the picker ({}) first.",
+            Config::load().hotkeys.pick_color
+        );
+        return 0;
+    }
+    for (i, c) in s.picked.iter().enumerate() {
+        println!("{:>3}  {}  {}", i + 1, c.hex(false), c.rgb_string());
+    }
+    if !s.saved.is_empty() {
+        println!("\nSaved swatches:");
+        for c in &s.saved {
+            println!("     {}  {}", c.hex(false), c.rgb_string());
+        }
+    }
+    0
+}
+
+fn history_cmd(sub: Option<&str>) -> i32 {
+    match sub {
+        None | Some("list") => {
+            let e = history::entries();
+            if e.is_empty() {
+                println!("Clipboard history is empty ({}).", history::dir().display());
+            }
+            for (p, size) in e {
+                println!("{:>8} KB  {}", size / 1024, p.display());
+            }
+            0
+        }
+        Some("open") => {
+            let d = history::dir();
+            let _ = std::fs::create_dir_all(&d);
+            output::open_path(&d);
+            0
+        }
+        Some("clear") => {
+            println!("Deleted {} shots.", history::clear());
+            0
+        }
+        Some(o) => fail(&format!(
+            "unknown history command \"{o}\" (use list, open or clear)"
+        )),
+    }
+}
+
+fn settings_cmd(sub: Option<&str>) -> i32 {
+    let _ = Config::load(); // writes the default file on first use
+    let path = config::config_path();
+    if sub == Some("path") {
+        println!("{}", path.display());
+    } else {
+        println!("{}", path.display());
+        platform::open_in_editor(&path);
+    }
+    0
+}
+
+fn autostart_cmd(sub: Option<&str>) -> i32 {
+    match sub {
+        Some("on") | Some("off") => match platform::set_autostart(sub == Some("on")) {
+            Ok(()) => {
+                println!(
+                    "Start with the system: {}",
+                    if sub == Some("on") { "on" } else { "off" }
+                );
+                0
+            }
+            Err(e) => fail(&format!("{e:#}")),
+        },
+        _ => {
+            println!(
+                "Start with the system: {}",
+                if platform::autostart_enabled() {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
+            println!(
+                "Change it with `{} autostart on` or `{} autostart off`.",
+                brand::BIN,
+                brand::BIN
+            );
+            0
+        }
+    }
+}
+
+fn doctor() -> i32 {
+    let cfg = Config::load();
+    let ok = |b: bool| if b { "ok  " } else { "FAIL" };
+    println!(
+        "{} {} on {}",
+        brand::NAME,
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS
+    );
+    println!("settings:   {}", config::config_path().display());
+    println!("data:       {}", config::data_dir().display());
+    println!("saves to:   {}", cfg.save_folder().display());
+
+    let shot = capture::capture();
+    match &shot {
+        Ok(s) => println!("[{}] screen capture ({}x{})", ok(true), s.width, s.height),
+        Err(e) => println!("[{}] screen capture: {e:#}", ok(false)),
+    }
+    let f = font::Font::load(None);
+    println!("[{}] font for text and labels", ok(f.available()));
+    // Only check that the clipboard opens; writing to it would wipe what the user copied.
+    let c = output::Clip::new().available();
+    println!("[{}] clipboard", ok(c));
+    if platform::is_wayland() {
+        println!("[info] Wayland: global hotkeys come from your compositor. Example for Hyprland:");
+        println!("         bind = , Print, exec, {} capture", brand::BIN);
+        println!("         bind = SHIFT, Print, exec, {} pick", brand::BIN);
+    } else {
+        let hk = global_hotkey::GlobalHotKeyManager::new().is_ok();
+        println!("[{}] global hotkeys", ok(hk));
+    }
+    if let Some(true) = platform::printscreen_taken_by_windows() {
+        println!("[warn] Windows sends Print Screen to the Snipping Tool. Turn off");
+        println!(
+            "       Settings > Accessibility > Keyboard > \"Use the Print screen key to open screen capture\"."
+        );
+    }
+    println!(
+        "[info] autostart: {}",
+        if platform::autostart_enabled() {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    if shot.is_ok() && c { 0 } else { 1 }
+}
+
+/// Developer aid: renders overlay frames from a real capture with scripted
+/// input, so the UI can be checked without clicking through it.
+fn preview(dir: &str) -> i32 {
+    use winit::keyboard::Key;
+    let dir = std::path::Path::new(dir);
+    let _ = std::fs::create_dir_all(dir);
+    let shot = match capture::capture() {
+        Ok(s) => s,
+        Err(e) => return fail(&format!("{e:#}")),
+    };
+    let (w, h) = (shot.width, shot.height);
+    let cfg = Config::default();
+    let save = |o: &overlay::Overlay, name: &str| {
+        let rgba: Vec<u8> = o
+            .frame
+            .pixels()
+            .iter()
+            .flat_map(|p| [p.red(), p.green(), p.blue(), 255])
+            .collect();
+        let _ = output::write_png(&dir.join(name), w, h, &rgba);
+    };
+    let key = |o: &mut overlay::Overlay, k: &str| {
+        o.key(&Key::Character(k.into()), Some(k));
+    };
+    let mut store = store::Store::default();
+    store.recent = vec![color::Rgb(255, 111, 145), color::Rgb(67, 160, 71)];
+    store.saved = vec![
+        color::Rgb(30, 136, 229),
+        color::Rgb(253, 216, 53),
+        color::Rgb(142, 36, 170),
+    ];
+    store.picked = vec![
+        color::Rgb(255, 111, 145),
+        color::Rgb(30, 136, 229),
+        color::Rgb(20, 20, 20),
+    ];
+
+    // 1: fresh overlay with the start hint.
+    let shot2 = capture::Shot {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        rgba: shot.rgba.clone(),
+    };
+    let mut o = overlay::Overlay::new(
+        overlay::Mode::Capture,
+        cfg.clone(),
+        store.clone(),
+        shot2,
+        w,
+        h,
+        1.0,
+        vec![],
+    );
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    o.mouse_move((600.0, 400.0));
+    o.render();
+    save(&o, "1-start.png");
+
+    // 2: selection with drawings and the colour panel open.
+    o.mouse_down(false);
+    o.mouse_move((1500.0, 1000.0));
+    o.mouse_up();
+    key(&mut o, "r");
+    o.mouse_move((700.0, 480.0));
+    o.mouse_down(false);
+    o.mouse_move((1000.0, 640.0));
+    o.mouse_up();
+    key(&mut o, "a");
+    o.mouse_move((1300.0, 800.0));
+    o.mouse_down(false);
+    o.mouse_move((1030.0, 650.0));
+    o.mouse_up();
+    key(&mut o, "n");
+    o.mouse_move((1340.0, 830.0));
+    o.mouse_down(false);
+    o.mouse_up();
+    key(&mut o, "t");
+    o.mouse_move((720.0, 700.0));
+    o.mouse_down(false);
+    o.mouse_up();
+    for c in "Hello from Snapbun".chars() {
+        let s = c.to_string();
+        o.key(&Key::Character(s.as_str().into()), Some(&s));
+    }
+    o.key(&Key::Named(winit::keyboard::NamedKey::Escape), None);
+    key(&mut o, "m");
+    o.mouse_move((720.0, 900.0));
+    o.mouse_down(false);
+    o.mouse_move((1100.0, 905.0));
+    o.mouse_up();
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    o.render();
+    save(&o, "2-drawn.png");
+    key(&mut o, "c");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    o.render();
+    save(&o, "3-panel.png");
+    if let Some(img) = o.export() {
+        let _ = output::write_png(&dir.join("4-export.png"), img.width, img.height, &img.rgba);
+    }
+
+    // 6: blur on, sliders open.
+    {
+        let mut c = cfg.clone();
+        c.look.blur = 14;
+        c.look.dim = 0.3;
+        let s = capture::Shot {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+            rgba: shot.rgba.clone(),
+        };
+        let mut b = overlay::Overlay::new(
+            overlay::Mode::Capture,
+            c,
+            store.clone(),
+            s,
+            w,
+            h,
+            1.0,
+            vec![],
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        b.mouse_move((600.0, 400.0));
+        b.mouse_down(false);
+        b.mouse_move((1500.0, 1000.0));
+        b.mouse_up();
+        b.open_settings();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        b.render();
+        save(&b, "6-blur.png");
+    }
+
+    // 5: colour picker.
+    let shot3 = capture::Shot {
+        x: 0,
+        y: 0,
+        width: w,
+        height: h,
+        rgba: shot.rgba,
+    };
+    let mut p = overlay::Overlay::new(overlay::Mode::Pick, cfg, store, shot3, w, h, 1.0, vec![]);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    p.mouse_move((800.0, 500.0));
+    p.render();
+    save(&p, "5-picker.png");
+    println!("wrote previews to {}", dir.display());
+    0
+}

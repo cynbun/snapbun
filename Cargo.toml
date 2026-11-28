@@ -1,0 +1,45 @@
+[package]
+name = "snapbun"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "snapbun"
+path = "src/main.rs"
+
+# Console companion for Windows terminals, shipped as snapbun.com. See src/cli.rs.
+[[bin]]
+name = "snapbun-cli"
+path = "src/cli.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+arboard = { version = "3.7.0", features = ["wayland-data-control"] }
+chrono = "0.4.45"
+directories = "6.0.0"
+fontdue = "0.9.5"
+global-hotkey = "0.10.0"
+png = "0.18.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+softbuffer = "0.4.8"
+tiny-skia = "0.12.0"
+toml = "1.2.3"
+winit = "0.30.13"
+
+[target."cfg(windows)".dependencies]
+tray-icon = "0.27.0"
+windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_Console", "Win32_Foundation", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.14.0"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[build-dependencies]
+embed-resource = "3.0.12"

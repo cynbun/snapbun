@@ -1,0 +1,822 @@
+//! The event loop: global hotkeys, tray menu, and the overlay window that's
+//! created for each capture and destroyed afterwards. Between captures there
+//! are no windows at all, so the idle cost is close to nothing.
+
+use crate::brand;
+use crate::capture;
+use crate::config::Config;
+use crate::history;
+use crate::output::{self, Clip};
+use crate::overlay::{Image, Mode, Outcome, Overlay, Wake};
+use crate::platform;
+use crate::store::Store;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    Capture,
+    Pick,
+    FullToClipboard,
+}
+
+#[derive(Debug)]
+pub enum UserEvent {
+    Hotkey(u32),
+    #[allow(dead_code)]
+    Menu(String),
+}
+
+struct Active {
+    window: Rc<Window>,
+    _context: softbuffer::Context<Rc<Window>>,
+    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    overlay: Overlay,
+    shown: bool,
+    last_paint: Instant,
+    pending: bool,
+    surface_size: (u32, u32),
+    /// Damage of the previous frame (inner None = it was a full repaint).
+    prev_damage: Option<Option<(u32, u32, u32, u32)>>,
+    /// Keeps the X11 keyboard grab alive while the overlay is open.
+    _grab: Option<Box<dyn std::any::Any>>,
+    /// Held while the overlay is open; see platform::overlay_lock.
+    _lock: Option<std::fs::File>,
+    origin: PhysicalPosition<i32>,
+}
+
+/// What the last one-shot run left on the clipboard, so main() can keep it
+/// alive on Linux after the event loop ends.
+pub enum Leftover {
+    Nothing,
+    #[allow(dead_code)]
+    Image(u32, u32, Vec<u8>),
+    #[allow(dead_code)]
+    Text(String),
+}
+
+pub struct App {
+    cfg: Config,
+    store: Store,
+    clip: Option<Clip>,
+    oneshot: Option<Job>,
+    started: bool,
+    active: Option<Active>,
+    hotkeys: Vec<(u32, Job)>,
+    /// The key each job actually ended up on, for menus and messages.
+    pub labels: Vec<(Job, String)>,
+    _manager: Option<global_hotkey::GlobalHotKeyManager>,
+    #[cfg(windows)]
+    tray: Option<crate::tray::Tray>,
+    pub leftover: Leftover,
+}
+
+impl App {
+    pub fn new(cfg: Config, oneshot: Option<Job>) -> App {
+        App {
+            store: Store::load(),
+            clip: Some(Clip::new()),
+            oneshot,
+            started: false,
+            active: None,
+            hotkeys: vec![],
+            labels: vec![],
+            _manager: None,
+            #[cfg(windows)]
+            tray: None,
+            leftover: Leftover::Nothing,
+            cfg,
+        }
+    }
+
+    /// Registers the global hotkeys. Returns a list of problems to show the user.
+    pub fn register_hotkeys(&mut self, proxy: &EventLoopProxy<UserEvent>) -> Vec<String> {
+        #[cfg(not(windows))]
+        use global_hotkey::GlobalHotKeyEvent;
+        use global_hotkey::{GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
+        let mut problems = vec![];
+        let manager = match GlobalHotKeyManager::new() {
+            Ok(m) => m,
+            Err(e) => {
+                problems.push(format!("Global hotkeys aren't available here ({e})."));
+                return problems;
+            }
+        };
+        let wanted = [
+            (
+                self.cfg.hotkeys.capture.clone(),
+                Job::Capture,
+                "screenshots",
+                "Alt+Shift+PrintScreen",
+            ),
+            (
+                self.cfg.hotkeys.pick_color.clone(),
+                Job::Pick,
+                "the colour picker",
+                "Ctrl+Shift+PrintScreen",
+            ),
+            (
+                self.cfg.hotkeys.full_to_clipboard.clone(),
+                Job::FullToClipboard,
+                "whole-screen copy",
+                "Ctrl+Alt+PrintScreen",
+            ),
+        ];
+        let blamed = crate::platform::known_conflicts();
+        for (text, job, what, fallback) in wanted {
+            if text.trim().is_empty() {
+                continue;
+            }
+            let hk = match text.parse::<HotKey>() {
+                Ok(hk) => hk,
+                Err(e) => {
+                    problems.push(format!(
+                        "\"{text}\" (for {what}) isn't a key name I know ({e})."
+                    ));
+                    continue;
+                }
+            };
+            if manager.register(hk).is_ok() {
+                self.hotkeys.push((hk.id(), job));
+                self.labels.push((job, text.clone()));
+                continue;
+            }
+            // Taken by another program: use a fallback for now rather than leaving it dead.
+            let who = if blamed.is_empty() {
+                "another program".to_string()
+            } else {
+                format!("another program (maybe {})", blamed.join(" or "))
+            };
+            match fallback
+                .parse::<HotKey>()
+                .ok()
+                .filter(|f| manager.register(*f).is_ok())
+            {
+                Some(f) => {
+                    self.hotkeys.push((f.id(), job));
+                    self.labels.push((job, fallback.to_string()));
+                    problems.push(format!(
+                        "{text} is taken by {who}, so {what} is on {fallback} for now."
+                    ));
+                }
+                None => problems.push(format!(
+                    "{text} is taken by {who}, so {what} has no hotkey."
+                )),
+            }
+        }
+        // Windows delivers hotkeys as messages on this thread, which wake the
+        // event loop by themselves: they are read in about_to_wait. On Linux
+        // they come from a helper thread, so that thread has to wake us.
+        #[cfg(not(windows))]
+        {
+            let proxy = proxy.clone();
+            GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+                if e.state() == HotKeyState::Pressed {
+                    let _ = proxy.send_event(UserEvent::Hotkey(e.id()));
+                }
+            }));
+        }
+        #[cfg(windows)]
+        let _ = (proxy, HotKeyState::Pressed);
+        self._manager = Some(manager);
+        problems
+    }
+
+    #[cfg(windows)]
+    pub fn set_tray(&mut self, t: crate::tray::Tray) {
+        self.tray = Some(t);
+    }
+
+    fn run_job(&mut self, el: &ActiveEventLoop, job: Job) {
+        if self.active.is_some() {
+            return; // one overlay at a time
+        }
+        let Some(lock) = platform::overlay_lock() else {
+            // Another process has an overlay open.
+            self.end_oneshot(el);
+            return;
+        };
+        platform::debug(&format!("job {job:?}"));
+        // Grab the screen before any window of ours exists.
+        let shot = match capture::capture() {
+            Ok(s) => s,
+            Err(e) => {
+                self.report(&format!("Couldn't capture the screen: {e:#}"));
+                self.end_oneshot(el);
+                return;
+            }
+        };
+        platform::debug("captured");
+        if job == Job::FullToClipboard {
+            let img = Image {
+                width: shot.width,
+                height: shot.height,
+                rgba: shot.rgba,
+            };
+            self.copy_image(img);
+            self.end_oneshot(el);
+            return;
+        }
+        match self.open_window(el, job, shot) {
+            Ok(mut a) => {
+                platform::debug("overlay shown");
+                a._lock = Some(lock);
+                self.active = Some(a)
+            }
+            Err(e) => {
+                self.report(&format!("Couldn't open the overlay: {e:#}"));
+                self.end_oneshot(el);
+            }
+        }
+    }
+
+    fn open_window(
+        &mut self,
+        el: &ActiveEventLoop,
+        job: Job,
+        shot: capture::Shot,
+    ) -> anyhow::Result<Active> {
+        let (icon_w, icon_h, icon_rgba) = crate::logo::rgba(2);
+        let mut attrs = WindowAttributes::default()
+            .with_title(brand::NAME)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_visible(false)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_window_icon(winit::window::Icon::from_rgba(icon_rgba, icon_w, icon_h).ok());
+
+        let wayland = platform::is_wayland();
+        if wayland {
+            attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        } else {
+            attrs = attrs
+                .with_position(PhysicalPosition::new(shot.x, shot.y))
+                .with_inner_size(PhysicalSize::new(shot.width, shot.height));
+        }
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs = attrs.with_skip_taskbar(true);
+        }
+        #[cfg(target_os = "linux")]
+        if !wayland {
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = attrs.with_override_redirect(true);
+        }
+
+        let window = Rc::new(el.create_window(attrs)?);
+        let size = window.inner_size();
+        let (w, h) = if size.width > 0 && size.height > 0 {
+            (size.width, size.height)
+        } else {
+            (shot.width, shot.height)
+        };
+        let origin = window
+            .outer_position()
+            .unwrap_or(PhysicalPosition::new(shot.x, shot.y));
+        let monitors = monitor_rects(el, origin);
+        let mode = if job == Job::Pick {
+            Mode::Pick
+        } else {
+            Mode::Capture
+        };
+        let overlay = Overlay::new(
+            mode,
+            self.cfg.clone(),
+            self.store.clone(),
+            shot,
+            w,
+            h,
+            window.scale_factor() as f32,
+            monitors,
+        );
+        let context =
+            softbuffer::Context::new(window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let surface = softbuffer::Surface::new(&context, window.clone())
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        window.set_cursor(winit::window::CursorIcon::Crosshair);
+        let mut active = Active {
+            window,
+            _context: context,
+            surface,
+            overlay,
+            shown: false,
+            last_paint: Instant::now(),
+            pending: false,
+            surface_size: (0, 0),
+            prev_damage: None,
+            _grab: None,
+            _lock: None,
+            origin,
+        };
+        // Draw the first frame before showing the window, so it never flashes
+        // empty. Hidden windows get no paint events on Windows, so do it here.
+        active.paint();
+        Ok(active)
+    }
+
+    /// Tell the user something went wrong, in a way that survives a one-shot exit.
+    fn report(&self, msg: &str) {
+        if self.oneshot.is_some() {
+            platform::alert(brand::NAME, msg);
+        } else {
+            platform::notify(brand::NAME, msg);
+        }
+    }
+
+    fn close(&mut self, el: &ActiveEventLoop) {
+        if let Some(mut a) = self.active.take() {
+            a.window.set_visible(false);
+            self.store = std::mem::take(&mut a.overlay.store);
+            self.store.save();
+            if let Some(c) = a.overlay.changed_config() {
+                let c = c.clone();
+                if let Err(e) = c.save() {
+                    platform::notify(brand::NAME, &format!("Couldn't save settings: {e:#}"));
+                }
+                self.cfg = c;
+            }
+            // Free the screenshot buffers before trimming, or there is nothing to trim.
+            drop(a);
+            platform::trim_memory();
+        }
+        self.end_oneshot(el);
+    }
+
+    fn end_oneshot(&mut self, el: &ActiveEventLoop) {
+        if self.oneshot.is_some() {
+            el.exit();
+        }
+    }
+
+    fn copy_image(&mut self, img: Image) {
+        // Clipboard first, so pasting works right away; the history PNG
+        // (which takes a moment for a big screen) is written after.
+        #[cfg(target_os = "linux")]
+        let handed_over =
+            self.oneshot.is_some() && self.clip.as_ref().is_some_and(|c| c.available());
+        #[cfg(not(target_os = "linux"))]
+        let handed_over = false;
+        if !handed_over {
+            let result = match self.clip.as_mut() {
+                Some(c) => c.set_image(img.width, img.height, &img.rgba),
+                None => Err(anyhow::anyhow!("no clipboard")),
+            };
+            if let Err(e) = result {
+                self.report(&format!("Couldn't copy to the clipboard: {e:#}"));
+            }
+        }
+        let history = self.cfg.history.clone();
+        let save_to = self.cfg.save.save_on_copy.then(|| self.cfg.save_folder());
+        let write = move |img: &Image| {
+            if let Err(e) = history::record(&history, img.width, img.height, &img.rgba) {
+                eprintln!("{}: couldn't add to clipboard history: {e:#}", brand::BIN);
+            }
+            if let Some(folder) = save_to
+                && let Err(e) = output::save_png(&folder, img.width, img.height, &img.rgba)
+            {
+                platform::notify(brand::NAME, &format!("Couldn't save the copy: {e:#}"));
+            }
+        };
+        if self.oneshot.is_some() {
+            // The process is about to exit, so do it now.
+            write(&img);
+            // On Linux main() keeps serving the image after the window closes.
+            #[cfg(target_os = "linux")]
+            if handed_over {
+                self.leftover = Leftover::Image(img.width, img.height, img.rgba);
+            }
+        } else {
+            std::thread::spawn(move || write(&img));
+        }
+    }
+
+    fn copy_text(&mut self, text: &str) {
+        #[cfg(target_os = "linux")]
+        if self.oneshot.is_some() {
+            self.leftover = Leftover::Text(text.to_string());
+        }
+        if let Some(c) = self.clip.as_mut() {
+            let _ = c.set_text(text);
+        }
+    }
+
+    fn save_image(&mut self, img: &Image, ask: bool) {
+        let folder = self.cfg.save_folder();
+        let result = if ask {
+            match output::ask_save_path(&folder) {
+                Ok(Some(p)) => output::write_png(&p, img.width, img.height, &img.rgba).map(|_| p),
+                Ok(None) => return,
+                Err(e) => {
+                    // No dialog available: save to the usual folder rather than lose the shot.
+                    let r = output::save_png(&folder, img.width, img.height, &img.rgba);
+                    if let Ok(p) = &r {
+                        self.report(&format!("{e}. Saved to {} instead.", p.display()));
+                    }
+                    r
+                }
+            }
+        } else {
+            output::save_png(&folder, img.width, img.height, &img.rgba)
+        };
+        match result {
+            Ok(p) => println!("{}", p.display()),
+            Err(e) => platform::notify(brand::NAME, &format!("Couldn't save: {e:#}")),
+        }
+    }
+
+    fn handle(&mut self, el: &ActiveEventLoop, out: Outcome) {
+        match out {
+            Outcome::Continue => {}
+            Outcome::Cancel => self.close(el),
+            Outcome::Copy(img) => {
+                self.close_window_only();
+                self.copy_image(img);
+                self.close(el);
+            }
+            Outcome::Save(img) => {
+                self.close_window_only();
+                self.save_image(&img, false);
+                if self.cfg.save.copy_on_save {
+                    self.copy_image(img);
+                }
+                self.close(el);
+            }
+            Outcome::SaveAs(img) => {
+                self.close_window_only();
+                self.save_image(&img, true);
+                self.close(el);
+            }
+            Outcome::CopyColor {
+                text,
+                color,
+                keep_open,
+            } => {
+                self.copy_text(&text);
+                if let Some(a) = self.active.as_mut() {
+                    a.overlay
+                        .store
+                        .add_picked(color, self.cfg.picker.history_size);
+                    a.overlay.store.save();
+                    a.overlay.toast(format!("Copied {text}"), Some(color));
+                    if !keep_open {
+                        a.overlay.close_soon();
+                    }
+                    a.window.request_redraw();
+                }
+            }
+            Outcome::MoveCursor(dx, dy) => {
+                if let Some(a) = self.active.as_mut() {
+                    let p = a.overlay_mouse();
+                    let np = (p.0 as f64 + dx, p.1 as f64 + dy);
+                    let _ = a
+                        .window
+                        .set_cursor_position(PhysicalPosition::new(np.0, np.1));
+                    a.overlay.mouse_move((np.0 as f32, np.1 as f32));
+                    a.window.request_redraw();
+                }
+            }
+        }
+    }
+
+    /// Hide the overlay right away so saving or a dialog doesn't sit behind it.
+    fn close_window_only(&mut self) {
+        if let Some(a) = self.active.as_ref() {
+            a.window.set_visible(false);
+        }
+    }
+
+    #[cfg(windows)]
+    fn tray_command(&mut self, el: &ActiveEventLoop, id: &str) {
+        use crate::tray::Cmd;
+        match crate::tray::Tray::command(id) {
+            Some(Cmd::Capture) => self.run_job(el, Job::Capture),
+            Some(Cmd::Pick) => self.run_job(el, Job::Pick),
+            Some(Cmd::Full) => self.run_job(el, Job::FullToClipboard),
+            Some(Cmd::OpenFolder) => {
+                let f = self.cfg.save_folder();
+                let _ = std::fs::create_dir_all(&f);
+                output::open_path(&f);
+            }
+            Some(Cmd::OpenHistory) => {
+                let d = history::dir();
+                let _ = std::fs::create_dir_all(&d);
+                output::open_path(&d);
+            }
+            Some(Cmd::Settings) => platform::open_in_editor(&crate::config::config_path()),
+            Some(Cmd::Reload) => {
+                self.cfg = Config::load();
+                platform::notify(
+                    brand::NAME,
+                    "Settings reloaded. Restart to apply hotkey changes.",
+                );
+            }
+            Some(Cmd::Autostart) => {
+                let on = !platform::autostart_enabled();
+                if let Err(e) = platform::set_autostart(on) {
+                    platform::notify(brand::NAME, &format!("{e:#}"));
+                }
+                if let Some(t) = self.tray.as_ref() {
+                    t.set_autostart_checked(platform::autostart_enabled());
+                }
+            }
+            Some(Cmd::Quit) => el.exit(),
+            None => {}
+        }
+    }
+}
+
+impl Active {
+    fn overlay_mouse(&self) -> (f32, f32) {
+        self.overlay.mouse_pos()
+    }
+}
+
+fn monitor_rects(el: &ActiveEventLoop, origin: PhysicalPosition<i32>) -> Vec<tiny_skia::Rect> {
+    if platform::is_wayland() {
+        return vec![];
+    }
+    el.available_monitors()
+        .filter_map(|m| {
+            let p = m.position();
+            let s = m.size();
+            tiny_skia::Rect::from_xywh(
+                (p.x - origin.x) as f32,
+                (p.y - origin.y) as f32,
+                s.width as f32,
+                s.height as f32,
+            )
+        })
+        .collect()
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if !self.started {
+            self.started = true;
+            if let Some(job) = self.oneshot {
+                self.run_job(el, job);
+            }
+        }
+    }
+
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
+        if let StartCause::ResumeTimeReached { .. } = cause
+            && let Some(a) = self.active.as_ref()
+        {
+            a.window.request_redraw();
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
+        match ev {
+            UserEvent::Hotkey(id) => {
+                platform::debug(&format!("hotkey {id}"));
+                if let Some((_, job)) = self.hotkeys.iter().find(|(i, _)| *i == id).copied() {
+                    self.run_job(el, job);
+                }
+            }
+            UserEvent::Menu(_id) => {
+                #[cfg(windows)]
+                self.tray_command(el, &_id);
+            }
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(a) = self.active.as_mut() else {
+            return;
+        };
+        if a.window.id() != id {
+            return;
+        }
+        let out = match event {
+            WindowEvent::CloseRequested => Outcome::Cancel,
+            WindowEvent::Resized(size) => {
+                a.overlay.resize(size.width, size.height);
+                let pos = a.window.outer_position().unwrap_or(a.origin);
+                a.origin = pos;
+                a.overlay.set_monitors(monitor_rects(el, pos));
+                a.window.request_redraw();
+                Outcome::Continue
+            }
+            WindowEvent::ScaleFactorChanged {
+                scale_factor,
+                mut inner_size_writer,
+            } => {
+                // Moving between monitors with different scaling must not resize the
+                // overlay away from the desktop it covers; only the UI scale changes.
+                let (w, h) = a.overlay.full_size();
+                let _ = inner_size_writer.request_inner_size(PhysicalSize::new(w, h));
+                a.overlay.set_ui(scale_factor as f32);
+                Outcome::Continue
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                a.overlay.modifiers(m.state());
+                Outcome::Continue
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let o = a.overlay.mouse_move((position.x as f32, position.y as f32));
+                a.window.set_cursor(a.overlay.cursor());
+                o
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let o = match (state, button) {
+                    (ElementState::Pressed, MouseButton::Left) => a.overlay.mouse_down(false),
+                    (ElementState::Pressed, MouseButton::Right) => a.overlay.mouse_down(true),
+                    (ElementState::Released, MouseButton::Left) => a.overlay.mouse_up(),
+                    (ElementState::Released, MouseButton::Right) => Outcome::Continue,
+                    (ElementState::Pressed, MouseButton::Middle) => Outcome::Cancel,
+                    _ => Outcome::Continue,
+                };
+                a.window.set_cursor(a.overlay.cursor());
+                o
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                if lines.abs() > 0.01 {
+                    a.overlay.scroll(lines)
+                } else {
+                    Outcome::Continue
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    a.overlay.key_with(
+                        &event.logical_key,
+                        event.text.as_deref(),
+                        crate::keys::physical_name(&event.physical_key),
+                    )
+                } else {
+                    Outcome::Continue
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                a.paint();
+                Outcome::Continue
+            }
+            _ => Outcome::Continue,
+        };
+        let closing_done = a.overlay.finished();
+        // While a skipped frame is pending, about_to_wait schedules it; asking
+        // again here would spin until the frame cap passes.
+        if a.overlay.needs_redraw() && !a.pending {
+            a.window.request_redraw();
+        }
+        if closing_done {
+            self.close(el);
+            return;
+        }
+        self.handle(el, out);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(windows)]
+        while let Ok(e) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
+            if e.state() == global_hotkey::HotKeyState::Pressed {
+                self.user_event(el, UserEvent::Hotkey(e.id()));
+            }
+        }
+        #[cfg(windows)]
+        {
+            while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+                let id = ev.id().0.clone();
+                self.tray_command(el, &id);
+            }
+            // Left-clicking the tray icon takes a screenshot.
+            while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                if let tray_icon::TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                } = ev
+                {
+                    self.run_job(el, Job::Capture);
+                }
+            }
+        }
+        let Some(a) = self.active.as_mut() else {
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        };
+        if a.overlay.finished() {
+            self.close(el);
+            el.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+        // A paint that was skipped by the frame cap goes out a few ms later.
+        if a.pending {
+            el.set_control_flow(ControlFlow::WaitUntil(a.last_paint + FRAME));
+            return;
+        }
+        match a.overlay.wake() {
+            Wake::Now => {
+                a.window.request_redraw();
+                el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + FRAME));
+            }
+            Wake::At(t) => el.set_control_flow(ControlFlow::WaitUntil(t)),
+            Wake::Idle => el.set_control_flow(ControlFlow::Wait),
+        }
+    }
+}
+
+/// Shortest time between frames (about 120 fps). Mouse movement on a 1000 Hz
+/// mouse would otherwise ask for far more frames than anyone can see.
+const FRAME: Duration = Duration::from_millis(8);
+
+pub fn build_event_loop() -> anyhow::Result<EventLoop<UserEvent>> {
+    Ok(EventLoop::<UserEvent>::with_user_event().build()?)
+}
+
+impl Active {
+    /// Render the overlay into the window and show it on the first call.
+    fn paint(&mut self) {
+        if self.shown && self.last_paint.elapsed() < FRAME {
+            self.pending = true;
+            return;
+        }
+        self.pending = false;
+        self.last_paint = Instant::now();
+        let size = self.window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            return;
+        };
+        self.overlay.resize(size.width, size.height);
+        self.overlay.render();
+        let resized = self.surface_size != (size.width, size.height);
+        if resized {
+            if self.surface.resize(w, h).is_err() {
+                return;
+            }
+            self.surface_size = (size.width, size.height);
+        }
+        let Ok(mut buf) = self.surface.buffer_mut() else {
+            return;
+        };
+        let src = self.overlay.frame.pixels();
+        let fw = size.width;
+        // Only copy what changed, when the buffer still holds the last frame.
+        // The buffer we draw into may hold the frame from one or two presents
+        // ago (Wayland double-buffers), so repaint this frame's damage plus
+        // the damage of the frames it missed.
+        let cur = self.overlay.last_damage();
+        let age = buf.age();
+        let region = match (cur, age, resized) {
+            (Some(d), 1, false) => Some(d),
+            (Some(d), 2, false) => self.prev_damage.and_then(|p| p).map(|p| union(d, p)),
+            _ => None,
+        };
+        self.prev_damage = Some(cur);
+        match region {
+            Some((x, y, dw, dh)) => {
+                for row in y..(y + dh).min(size.height) {
+                    let start = (row * fw + x) as usize;
+                    let end = start + dw.min(fw - x) as usize;
+                    for (d, s) in buf[start..end].iter_mut().zip(&src[start..end]) {
+                        *d = (s.red() as u32) << 16 | (s.green() as u32) << 8 | s.blue() as u32;
+                    }
+                }
+                let rect = softbuffer::Rect {
+                    x,
+                    y,
+                    width: NonZeroU32::new(dw).unwrap_or(w),
+                    height: NonZeroU32::new(dh).unwrap_or(h),
+                };
+                let _ = buf.present_with_damage(&[rect]);
+            }
+            _ => {
+                for (d, s) in buf.iter_mut().zip(src.iter()) {
+                    *d = (s.red() as u32) << 16 | (s.green() as u32) << 8 | s.blue() as u32;
+                }
+                let _ = buf.present();
+            }
+        }
+        if !self.shown {
+            self.shown = true;
+            self.window.set_visible(true);
+            self.window.focus_window();
+            #[cfg(target_os = "linux")]
+            {
+                self._grab = platform::x11_grab_keyboard(&self.window);
+            }
+            self.window.request_redraw();
+        }
+    }
+}
+
+fn union(a: (u32, u32, u32, u32), b: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let l = a.0.min(b.0);
+    let t = a.1.min(b.1);
+    let r = (a.0 + a.2).max(b.0 + b.2);
+    let bt = (a.1 + a.3).max(b.1 + b.3);
+    (l, t, r - l, bt - t)
+}

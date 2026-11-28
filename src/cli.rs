@@ -1,0 +1,41 @@
+//! Console front door for Windows, installed as `snapbun.com` next to
+//! `snapbun.exe`. The .exe is a windowed program so it never flashes a console
+//! at startup, but that means terminals don't wait for it or show its output.
+//! Typing `snapbun` picks the .com first (Windows tries .com before .exe), and
+//! this forwards to the .exe with the terminal attached.
+
+use std::process::{Command, ExitCode};
+
+fn main() -> ExitCode {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p.with_extension("exe"),
+        Err(e) => {
+            eprintln!("can't find myself: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let background = args.is_empty() || matches!(args[0].to_str(), Some("daemon") | Some("run"));
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args);
+    if background {
+        // The background app runs until quit from the tray; don't hold the terminal.
+        return match cmd.spawn() {
+            Ok(_) => {
+                println!("Started. Look for the bunny in the tray.");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("couldn't start {}: {e}", exe.display());
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match cmd.status() {
+        Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
+        Err(e) => {
+            eprintln!("couldn't run {}: {e}", exe.display());
+            ExitCode::FAILURE
+        }
+    }
+}
