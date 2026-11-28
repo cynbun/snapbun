@@ -63,16 +63,25 @@ impl RecUi {
         let (k, opts) = match kind {
             RecKind::Gif => (
                 Kind::Gif,
-                Options { fps: cfg.record.gif_fps, audio: false, max_seconds: cfg.record.gif_max_seconds },
+                Options {
+                    fps: cfg.record.gif_fps,
+                    audio: false,
+                    max_seconds: cfg.record.gif_max_seconds,
+                },
             ),
             RecKind::Video => (
                 Kind::Mp4,
-                Options { fps: cfg.record.video_fps, audio: cfg.record.audio, max_seconds: 0 },
+                Options {
+                    fps: cfg.record.video_fps,
+                    audio: cfg.record.audio,
+                    max_seconds: 0,
+                },
             ),
         };
         crate::record::check(k, opts.audio)?;
         let pill_at = (area.x, area.y, area.w, area.h);
-        let rec = Recorder::start(k, area, opts, out_path(cfg, kind)).map_err(|e| format!("{e:#}"))?;
+        let rec =
+            Recorder::start(k, area, opts, out_path(cfg, kind)).map_err(|e| format!("{e:#}"))?;
 
         let attrs = WindowAttributes::default()
             .with_title(format!("{} recording", brand::NAME))
@@ -108,7 +117,8 @@ impl RecUi {
         };
         window.set_outer_position(PhysicalPosition::new(px, py));
         let context = softbuffer::Context::new(window.clone()).map_err(|e| e.to_string())?;
-        let surface = softbuffer::Surface::new(&context, window.clone()).map_err(|e| e.to_string())?;
+        let surface =
+            softbuffer::Surface::new(&context, window.clone()).map_err(|e| e.to_string())?;
         let mut ui = RecUi {
             frame: Pixmap::new(size.width.max(1), size.height.max(1)).expect("pill"),
             window,
@@ -132,7 +142,10 @@ impl RecUi {
 
     /// Stops and encodes on a helper thread; the pill shows "Saving..." meanwhile.
     pub fn stop(&mut self) {
-        let old = std::mem::replace(&mut self.state, State::Failed(String::new(), Instant::now()));
+        let old = std::mem::replace(
+            &mut self.state,
+            State::Failed(String::new(), Instant::now()),
+        );
         if let State::Recording(rec) = old {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
@@ -177,17 +190,6 @@ impl RecUi {
         }
     }
 
-    /// When the next repaint is due (the timer ticks once a second).
-    pub fn next_tick(&self) -> Instant {
-        match &self.state {
-            State::Recording(_) => {
-                let el = self.started.elapsed();
-                Instant::now() + Duration::from_millis(1000 - (el.as_millis() % 1000) as u64)
-            }
-            _ => Instant::now() + Duration::from_millis(150),
-        }
-    }
-
     pub fn mouse_move(&mut self, p: (f32, f32)) {
         self.mouse = p;
     }
@@ -196,7 +198,7 @@ impl RecUi {
     pub fn click(&mut self) {
         match &self.state {
             State::Recording(_) => {
-                if self.stop_rect.is_some_and(|r| r.contains(self.mouse.0, self.mouse.1)) {
+                if self.stop_rect.is_some_and(|r| inside(&r, self.mouse)) {
                     self.stop();
                 }
             }
@@ -218,45 +220,112 @@ impl RecUi {
         }
         let u = self.window.scale_factor() as f32;
         let (fw, fh) = (size.width as f32, size.height as f32);
-        self.frame.fill(tiny_skia::Color::from_rgba8(28, 26, 34, 255));
+        self.frame
+            .fill(tiny_skia::Color::from_rgba8(28, 26, 34, 255));
         let white = [236, 232, 240, 255];
         let muted = [160, 154, 170, 255];
         let mut paint = Paint::default();
         paint.anti_alias = true;
         self.stop_rect = None;
-        let what = if self.kind == RecKind::Gif { "GIF" } else { "Video" };
+        let what = if self.kind == RecKind::Gif {
+            "GIF"
+        } else {
+            "Video"
+        };
         match &self.state {
             State::Recording(_) => {
                 paint.set_color_rgba8(235, 64, 82, 255);
                 if let Some(c) = PathBuilder::from_circle(18.0 * u, fh / 2.0, 6.0 * u) {
-                    self.frame.fill_path(&c, &paint, FillRule::Winding, Transform::identity(), None);
+                    self.frame.fill_path(
+                        &c,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
                 }
                 let s = self.started.elapsed().as_secs();
                 let t = format!("{what}   {}:{:02}", s / 60, s % 60);
-                self.font.draw(&mut self.frame, &t, 34.0 * u, fh / 2.0 - 9.0 * u, 14.0 * u, white);
-                let r = Rect::from_xywh(fw - 78.0 * u, 8.0 * u, 70.0 * u, fh - 16.0 * u).expect("stop");
-                let hov = r.contains(self.mouse.0, self.mouse.1);
+                self.font.draw(
+                    &mut self.frame,
+                    &t,
+                    34.0 * u,
+                    fh / 2.0 - 9.0 * u,
+                    14.0 * u,
+                    white,
+                );
+                let r =
+                    Rect::from_xywh(fw - 78.0 * u, 8.0 * u, 70.0 * u, fh - 16.0 * u).expect("stop");
+                let hov = inside(&r, self.mouse);
                 paint.set_color_rgba8(255, 255, 255, if hov { 40 } else { 22 });
                 if let Some(p) = rrect(r, 6.0 * u) {
-                    self.frame.fill_path(&p, &paint, FillRule::Winding, Transform::identity(), None);
+                    self.frame.fill_path(
+                        &p,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
                 }
                 paint.set_color_rgba8(235, 64, 82, 255);
-                if let Some(sq) = Rect::from_xywh(r.left() + 12.0 * u, fh / 2.0 - 5.0 * u, 10.0 * u, 10.0 * u) {
-                    self.frame.fill_rect(sq, &paint, Transform::identity(), None);
+                if let Some(sq) =
+                    Rect::from_xywh(r.left() + 12.0 * u, fh / 2.0 - 5.0 * u, 10.0 * u, 10.0 * u)
+                {
+                    self.frame
+                        .fill_rect(sq, &paint, Transform::identity(), None);
                 }
-                self.font.draw(&mut self.frame, "Stop", r.left() + 28.0 * u, fh / 2.0 - 9.0 * u, 13.0 * u, white);
+                self.font.draw(
+                    &mut self.frame,
+                    "Stop",
+                    r.left() + 28.0 * u,
+                    fh / 2.0 - 9.0 * u,
+                    13.0 * u,
+                    white,
+                );
                 self.stop_rect = Some(r);
             }
             State::Saving(_) => {
-                self.font.draw(&mut self.frame, &format!("Saving {what}..."), 16.0 * u, fh / 2.0 - 9.0 * u, 14.0 * u, white);
+                self.font.draw(
+                    &mut self.frame,
+                    &format!("Saving {what}..."),
+                    16.0 * u,
+                    fh / 2.0 - 9.0 * u,
+                    14.0 * u,
+                    white,
+                );
             }
             State::Saved(..) => {
-                self.font.draw(&mut self.frame, "Saved and copied", 16.0 * u, fh / 2.0 - 16.0 * u, 13.0 * u, white);
-                self.font.draw(&mut self.frame, "Click to show it", 16.0 * u, fh / 2.0 + 1.0 * u, 11.0 * u, muted);
+                self.font.draw(
+                    &mut self.frame,
+                    "Saved and copied",
+                    16.0 * u,
+                    fh / 2.0 - 16.0 * u,
+                    13.0 * u,
+                    white,
+                );
+                self.font.draw(
+                    &mut self.frame,
+                    "Click to show it",
+                    16.0 * u,
+                    fh / 2.0 + 1.0 * u,
+                    11.0 * u,
+                    muted,
+                );
             }
             State::Failed(e, _) => {
-                let msg = if e.is_empty() { "Recording failed".to_string() } else { format!("Failed: {e}") };
-                self.font.draw(&mut self.frame, &msg, 12.0 * u, fh / 2.0 - 9.0 * u, 12.0 * u, white);
+                let msg = if e.is_empty() {
+                    "Recording failed".to_string()
+                } else {
+                    format!("Failed: {e}")
+                };
+                self.font.draw(
+                    &mut self.frame,
+                    &msg,
+                    12.0 * u,
+                    fh / 2.0 - 9.0 * u,
+                    12.0 * u,
+                    white,
+                );
             }
         }
         if let Ok(()) = self.surface.resize(w, h)
@@ -272,4 +341,8 @@ impl RecUi {
             self.window.set_visible(true);
         }
     }
+}
+
+fn inside(r: &Rect, p: (f32, f32)) -> bool {
+    p.0 >= r.left() && p.0 < r.right() && p.1 >= r.top() && p.1 < r.bottom()
 }

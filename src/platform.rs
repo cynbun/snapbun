@@ -136,7 +136,6 @@ fn is_windows_11() -> bool {
 }
 
 /// Turn off "Use the Print screen key to open screen capture".
-#[cfg(windows)]
 pub fn release_printscreen() -> bool {
     #[cfg(windows)]
     {

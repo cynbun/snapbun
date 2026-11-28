@@ -28,8 +28,8 @@ pub struct Hotkeys {
     pub pick_color: String,
     /// Grab the whole screen straight to the clipboard, no editor.
     pub full_to_clipboard: String,
-    /// Optional: select an area, window or monitor and it is copied at once,
-    /// no toolbar step. Empty means off.
+    /// Select an area, window or monitor and it is copied at once, no toolbar
+    /// step. Empty turns it off.
     pub quick_capture: String,
     /// Select an area (click a window, right-click a monitor) and record it as a GIF.
     pub record_gif: String,
@@ -41,9 +41,9 @@ impl Default for Hotkeys {
     fn default() -> Self {
         Hotkeys {
             capture: "PrintScreen".into(),
-            pick_color: "Shift+PrintScreen".into(),
+            pick_color: "Alt+Shift+C".into(),
             full_to_clipboard: "Ctrl+PrintScreen".into(),
-            quick_capture: String::new(),
+            quick_capture: "Shift+PrintScreen".into(),
             record_gif: "Alt+Shift+G".into(),
             record_video: "Alt+Shift+R".into(),
         }
@@ -269,8 +269,13 @@ impl Config {
         let path = config_path();
         match std::fs::read_to_string(&path) {
             // Notepad may save with a byte-order mark; TOML parsers reject it.
-            Ok(text) => match toml::from_str(text.trim_start_matches('\u{feff}')) {
-                Ok(c) => c,
+            Ok(text) => match toml::from_str::<Config>(text.trim_start_matches('\u{feff}')) {
+                Ok(mut c) => {
+                    if c.migrate() {
+                        let _ = c.save();
+                    }
+                    c
+                }
                 Err(e) => {
                     eprintln!(
                         "{}: can't read {}: {e}. Using defaults.",
@@ -295,6 +300,22 @@ impl Config {
         let body = toml::to_string_pretty(self).context("serialize config")?;
         std::fs::write(path, format!("{HEADER}{body}"))?;
         Ok(())
+    }
+
+    /// Moves files from older versions to the current defaults. Only touches
+    /// values that were still at the old defaults. Returns true if anything changed.
+    pub fn migrate(&mut self) -> bool {
+        let h = &mut self.hotkeys;
+        // 0.1: the picker sat on Shift+PrintScreen; that key is now the quick
+        // screenshot, and the picker moved to Alt+Shift+C.
+        if h.pick_color == "Shift+PrintScreen"
+            && (h.quick_capture.is_empty() || h.quick_capture == "Shift+PrintScreen")
+        {
+            h.pick_color = "Alt+Shift+C".into();
+            h.quick_capture = "Shift+PrintScreen".into();
+            return true;
+        }
+        false
     }
 
     /// Writes the settings back, e.g. after the sliders in the overlay were moved.
@@ -331,7 +352,26 @@ mod tests {
     fn partial_file_fills_defaults() {
         let c: Config = toml::from_str("[hotkeys]\ncapture = \"F12\"\n").unwrap();
         assert_eq!(c.hotkeys.capture, "F12");
-        assert_eq!(c.hotkeys.pick_color, "Shift+PrintScreen");
+        assert_eq!(c.hotkeys.pick_color, "Alt+Shift+C");
         assert_eq!(c.keys.undo, "Ctrl+Z");
+    }
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use super::*;
+
+    #[test]
+    fn old_picker_key_moves_to_new_default() {
+        let mut c: Config =
+            toml::from_str("[hotkeys]\npick_color = \"Shift+PrintScreen\"\nquick_capture = \"\"\n")
+                .unwrap();
+        assert!(c.migrate());
+        assert_eq!(c.hotkeys.pick_color, "Alt+Shift+C");
+        assert_eq!(c.hotkeys.quick_capture, "Shift+PrintScreen");
+        // A key the user chose themselves stays.
+        let mut c: Config = toml::from_str("[hotkeys]\npick_color = \"F9\"\n").unwrap();
+        assert!(!c.migrate());
+        assert_eq!(c.hotkeys.pick_color, "F9");
     }
 }

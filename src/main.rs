@@ -17,6 +17,7 @@ mod output;
 mod overlay;
 mod platform;
 mod record;
+mod recui;
 mod settings;
 mod shapes;
 mod store;
@@ -36,6 +37,7 @@ Usage:
   {bin} capture         open the screenshot overlay now
   {bin} pick            open the colour picker now
   {bin} full            copy the whole screen to the clipboard
+  {bin} record gif      record an area as a GIF (again to stop; also: record video)
   {bin} colors          list picked colours (newest first)
   {bin} history         list clipboard history  (history open | history clear)
   {bin} settings        open the settings window (settings file: the text file, settings path: print it)
@@ -93,6 +95,7 @@ fn main() {
         "capture" | "shot" => run_once(Job::Capture),
         "pick" | "picker" => run_once(Job::Pick),
         "full" => run_once(Job::FullToClipboard),
+        "record" => record_cmd(args.get(1).map(String::as_str)),
         "colors" | "colours" => list_colors(),
         "history" => history_cmd(args.get(1).map(String::as_str)),
         "settings" | "config" => settings_cmd(args.get(1).map(String::as_str)),
@@ -140,6 +143,7 @@ fn run_once(job: Job) -> i32 {
         Err(e) => return fail(&format!("can't start a window: {e:#}")),
     };
     let mut app = App::new(cfg, Some(job));
+    app.set_proxy(el.create_proxy());
     if let Err(e) = el.run_app(&mut app) {
         return fail(&format!("{e}"));
     }
@@ -250,6 +254,7 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
         Err(e) => return fail(&format!("can't start: {e:#}")),
     };
     let mut app = App::new(cfg.clone(), None);
+    app.set_proxy(el.create_proxy());
     let problems = app.register_hotkeys(&el.create_proxy());
     {
         let proxy = el.create_proxy();
@@ -675,4 +680,18 @@ fn settings_preview(dir: &str) -> i32 {
     }
     println!("wrote settings previews to {}", dir.display());
     0
+}
+
+/// `snapbun record gif|video`: start (or, if one is running, stop) a recording.
+fn record_cmd(kind: Option<&str>) -> i32 {
+    let (job, cmd) = match kind {
+        Some("gif") => (Job::RecordGif, "record-gif"),
+        Some("video") | Some("mp4") => (Job::RecordVideo, "record-video"),
+        _ => return fail("use `record gif` or `record video`"),
+    };
+    // Hand it to the running copy (which also stops a recording in progress).
+    if ipc::send(cmd) {
+        return 0;
+    }
+    run_once(job)
 }

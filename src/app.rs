@@ -7,7 +7,7 @@ use crate::capture;
 use crate::config::Config;
 use crate::history;
 use crate::output::{self, Clip};
-use crate::overlay::{Image, Mode, Outcome, Overlay, Wake};
+use crate::overlay::{Image, Mode, Outcome, Overlay, RecKind, Wake};
 use crate::platform;
 use crate::store::Store;
 use std::num::NonZeroU32;
@@ -35,6 +35,8 @@ pub enum UserEvent {
     Hotkey(u32),
     /// A command handed over by another `snapbun ...` (see ipc.rs).
     Remote(String),
+    /// Recording pill timer.
+    RecTick,
     #[allow(dead_code)]
     Menu(String),
 }
@@ -80,6 +82,9 @@ pub struct App {
     /// Hotkeys currently registered, so they can be swapped out live.
     registered: Vec<global_hotkey::hotkey::HotKey>,
     settings: Option<SettingsWin>,
+    rec: Option<crate::recui::RecUi>,
+    rec_alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    proxy: Option<EventLoopProxy<UserEvent>>,
     _manager: Option<global_hotkey::GlobalHotKeyManager>,
     #[cfg(windows)]
     tray: Option<crate::tray::Tray>,
@@ -98,6 +103,9 @@ impl App {
             labels: vec![],
             registered: vec![],
             settings: None,
+            rec: None,
+            rec_alive: None,
+            proxy: None,
             _manager: None,
             #[cfg(windows)]
             tray: None,
@@ -253,6 +261,11 @@ impl App {
     fn run_job(&mut self, el: &ActiveEventLoop, job: Job) {
         if job == Job::Settings {
             self.open_settings(el);
+            return;
+        }
+        // The record hotkeys stop a running recording instead of starting another.
+        if matches!(job, Job::RecordGif | Job::RecordVideo) && self.recording_now() {
+            self.stop_recording();
             return;
         }
         if self.active.is_some() {
@@ -438,7 +451,7 @@ impl App {
     }
 
     fn end_oneshot(&mut self, el: &ActiveEventLoop) {
-        if self.oneshot.is_some() {
+        if self.oneshot.is_some() && self.rec.is_none() {
             el.exit();
         }
     }
@@ -522,7 +535,19 @@ impl App {
     fn handle(&mut self, el: &ActiveEventLoop, out: Outcome) {
         match out {
             // Wired to the recording engine once it lands (recui.rs).
-            Outcome::Record { .. } => self.close(el),
+            Outcome::Record { kind, x, y, w, h } => {
+                let origin = self
+                    .active
+                    .as_ref()
+                    .map(|a| (a.origin.x, a.origin.y))
+                    .unwrap_or((0, 0));
+                self.close_window_only();
+                // Keep a one-shot run alive while it records.
+                let one = self.oneshot.take();
+                self.close(el);
+                self.oneshot = one;
+                self.start_recording(el, kind, origin, x, y, w, h);
+            }
             Outcome::Continue => {}
             Outcome::Cancel => self.close(el),
             Outcome::Copy(img) => {
@@ -680,8 +705,15 @@ impl ApplicationHandler<UserEvent> for App {
                     self.run_job(el, job);
                 }
             }
+            UserEvent::RecTick => self.rec_tick(el),
             UserEvent::Remote(cmd) => {
                 let job = match cmd.as_str() {
+                    "record-gif" => Some(Job::RecordGif),
+                    "record-video" => Some(Job::RecordVideo),
+                    "stop-recording" => {
+                        self.stop_recording();
+                        None
+                    }
                     "settings" => Some(Job::Settings),
                     "capture" => Some(Job::Capture),
                     "pick" => Some(Job::Pick),
@@ -702,6 +734,10 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.settings.as_ref().is_some_and(|s| s.window.id() == id) {
             self.settings_event(el, event);
+            return;
+        }
+        if self.rec.as_ref().is_some_and(|r| r.window.id() == id) {
+            self.rec_event(event);
             return;
         }
         let Some(a) = self.active.as_mut() else {
@@ -1211,5 +1247,111 @@ impl App {
             }
         }
         self.hotkeys.clear();
+    }
+}
+
+impl App {
+    /// Lets background threads (the recording timer) wake the event loop.
+    pub fn set_proxy(&mut self, p: EventLoopProxy<UserEvent>) {
+        self.proxy = Some(p);
+    }
+
+    fn recording_now(&self) -> bool {
+        self.rec.as_ref().is_some_and(|r| r.is_recording())
+    }
+
+    fn stop_recording(&mut self) {
+        if let Some(r) = self.rec.as_mut() {
+            r.stop();
+        }
+    }
+
+    /// The overlay picked an area to record (in screenshot pixels).
+    fn start_recording(
+        &mut self,
+        el: &ActiveEventLoop,
+        kind: RecKind,
+        origin: (i32, i32),
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    ) {
+        if self.recording_now() {
+            return;
+        }
+        let area = capture::to_record_area(origin.0 + x as i32, origin.1 + y as i32, w, h);
+        match crate::recui::RecUi::start(el, &self.cfg, kind, area) {
+            Ok(ui) => {
+                self.rec = Some(ui);
+                // A small timer thread wakes us a few times a second while the
+                // pill is up; nothing runs once it's gone.
+                if let Some(proxy) = self.proxy.clone() {
+                    let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                    self.rec_alive = Some(alive.clone());
+                    std::thread::spawn(move || {
+                        while alive.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(250));
+                            if proxy.send_event(UserEvent::RecTick).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                // Wayland one-shot runs: let a second press of the bind reach us.
+                if self.oneshot.is_some() {
+                    if let Some(proxy) = self.proxy.clone() {
+                        crate::ipc::serve(move |cmd| {
+                            let _ = proxy.send_event(UserEvent::Remote(cmd));
+                        });
+                    }
+                }
+            }
+            Err(e) => {
+                self.report(&format!("Couldn't start recording: {e}"));
+                self.end_oneshot(el);
+            }
+        }
+    }
+
+    fn rec_tick(&mut self, el: &ActiveEventLoop) {
+        let Some(r) = self.rec.as_mut() else { return };
+        if let Some(path) = r.tick() {
+            // Finished: put the file on the clipboard, ready to paste into a chat.
+            if let Some(c) = self.clip.as_mut() {
+                let _ = c.set_file(&path);
+            }
+        }
+        r.paint();
+        if r.done() {
+            self.rec = None;
+            if let Some(a) = self.rec_alive.take() {
+                a.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            if self.oneshot.is_some() {
+                crate::ipc::stop_serving();
+                el.exit();
+            }
+        }
+    }
+
+    fn rec_event(&mut self, event: WindowEvent) {
+        let Some(r) = self.rec.as_mut() else { return };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                r.mouse_move((position.x as f32, position.y as f32));
+                r.paint();
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                r.click();
+                r.paint();
+            }
+            WindowEvent::RedrawRequested => r.paint(),
+            _ => {}
+        }
     }
 }

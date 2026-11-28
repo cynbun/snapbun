@@ -1412,7 +1412,7 @@ impl Settings {
             (
                 Hk::Quick,
                 "Quick screenshot",
-                "Pick an area, window or monitor and it is copied at once. Off until you set a key",
+                "Pick an area, window or monitor and it is copied at once",
             ),
             (
                 Hk::Gif,

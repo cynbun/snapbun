@@ -362,3 +362,33 @@ mod windows {
         vec![]
     }
 }
+
+/// Turns an area in capture pixels (already offset to the screen origin) into
+/// what the recorder wants. Windows and X11: the same screen pixels. Hyprland:
+/// the capture covers one monitor in physical pixels, while the recorder wants
+/// compositor layout coordinates.
+pub fn to_record_area(x: i32, y: i32, w: u32, h: u32) -> crate::record::Area {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        && let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["monitors", "-j"])
+            .output()
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        && let Some(m) = v
+            .as_array()
+            .and_then(|a| a.iter().find(|m| m["focused"].as_bool() == Some(true)))
+    {
+        let s = m["scale"].as_f64().unwrap_or(1.0).max(0.1);
+        let (mx, my) = (
+            m["x"].as_f64().unwrap_or(0.0),
+            m["y"].as_f64().unwrap_or(0.0),
+        );
+        return crate::record::Area {
+            x: (mx + x as f64 / s).round() as i32,
+            y: (my + y as f64 / s).round() as i32,
+            w: (w as f64 / s).round().max(2.0) as u32,
+            h: (h as f64 / s).round().max(2.0) as u32,
+        };
+    }
+    crate::record::Area { x, y, w, h }
+}
