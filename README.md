@@ -16,6 +16,8 @@ It's one 1.7 MB file. While it waits in the background it uses about 3 MB of mem
 - **Copying and saving:** copy to the clipboard, save to a folder in one keystroke, or "save as" anywhere.
 - **Clipboard history:** every shot you copy is also kept in its own history folder, so nothing is lost when you copy something else. It's on by default and keeps the last 200 shots or 500 MB, whichever comes first.
 - **Colour picker:** a magnifier shows the pixels under the cursor. Click to copy the hex code, right-click for `rgb()`, and Shift+click to keep picking. Picked colours are kept between runs; press 1-9 to copy one again.
+- **Sounds:** a soft click when a screenshot is copied or saved, a tick for picked colours, two short tones for recording. Quiet by default; mute them or change the volume in Settings > General. Messages show as a quiet notice in the corner, never as a beeping popup.
+- **Pixelate outline:** pixelated areas get a thin outline while you edit, so they are easy to see. It is not part of the copied image.
 - **Settings:** a settings window in the style of Windows 11 (tray menu > Settings, or `snapbun settings`). Changes apply right away, hotkeys included. Everything is also in a plain text file for advanced options.
 
 ## Keys

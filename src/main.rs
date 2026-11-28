@@ -13,6 +13,7 @@ mod icons;
 mod ipc;
 mod keys;
 mod logo;
+mod notice;
 mod output;
 mod overlay;
 mod platform;
@@ -20,6 +21,7 @@ mod record;
 mod recui;
 mod settings;
 mod shapes;
+mod sound;
 mod store;
 #[cfg(windows)]
 mod tray;
@@ -291,7 +293,7 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
         let mut msg = problems.join("\n");
         if platform::is_wayland() {
             msg.push_str(&format!(
-                "\n\nOn Wayland, bind keys in your compositor instead, for example in hyprland.conf:\n  bind = , Print, exec, {bin} capture\n  bind = SHIFT, Print, exec, {bin} pick",
+                "\n\nOn Wayland, bind keys in your compositor instead, for example in hyprland.conf:\n  bind = , Print, exec, {bin} capture\n  bind = SHIFT, Print, exec, {bin} quick\n  bind = ALT SHIFT, C, exec, {bin} pick",
                 bin = brand::BIN
             ));
         } else {
@@ -305,7 +307,7 @@ For Hyprland, add to ~/.config/hypr/hyprland.conf:
             eprintln!("{}: {msg}", brand::BIN);
             return 1;
         }
-        platform::notify(brand::NAME, &msg);
+        app.queue_notice(&msg);
     } else {
         let key = |j: Job| {
             app.labels

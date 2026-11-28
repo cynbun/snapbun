@@ -157,7 +157,7 @@ pub fn ask(title: &str, text: &str) -> bool {
             std::ptr::null_mut(),
             m.as_ptr(),
             t.as_ptr(),
-            MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+            MB_YESNO | MB_SETFOREGROUND,
         ) == IDYES
     }
     #[cfg(not(windows))]
@@ -178,7 +178,7 @@ pub fn notify(title: &str, text: &str) {
                 std::ptr::null_mut(),
                 m.as_ptr(),
                 t.as_ptr(),
-                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                MB_OK | MB_SETFOREGROUND,
             );
         });
     }
@@ -313,24 +313,6 @@ pub fn known_conflicts() -> Vec<&'static str> {
         .filter(|(needle, _)| text.contains(needle))
         .map(|(_, name)| *name)
         .collect()
-}
-
-/// Like `notify`, but waits until the message is closed. For one-shot runs
-/// that exit right after, where a background message would vanish.
-pub fn alert(title: &str, text: &str) {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        let (t, m) = (win::wide(title), win::wide(text));
-        MessageBoxW(
-            std::ptr::null_mut(),
-            m.as_ptr(),
-            t.as_ptr(),
-            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
-        );
-    }
-    #[cfg(not(windows))]
-    notify(title, text);
 }
 
 /// After an overlay closes, give the freed screenshot memory back to the OS

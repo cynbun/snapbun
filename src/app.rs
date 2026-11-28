@@ -37,6 +37,8 @@ pub enum UserEvent {
     Remote(String),
     /// Recording pill timer.
     RecTick,
+    /// Time to check whether the corner notice should go.
+    NoticeTick,
     #[allow(dead_code)]
     Menu(String),
 }
@@ -83,6 +85,9 @@ pub struct App {
     registered: Vec<global_hotkey::hotkey::HotKey>,
     settings: Option<SettingsWin>,
     rec: Option<crate::recui::RecUi>,
+    /// Quiet notices waiting to be shown, and the one on screen.
+    notices: Vec<String>,
+    notice: Option<crate::notice::Notice>,
     rec_alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     proxy: Option<EventLoopProxy<UserEvent>>,
     _manager: Option<global_hotkey::GlobalHotKeyManager>,
@@ -104,6 +109,8 @@ impl App {
             registered: vec![],
             settings: None,
             rec: None,
+            notices: vec![],
+            notice: None,
             rec_alive: None,
             proxy: None,
             _manager: None,
@@ -423,12 +430,13 @@ impl App {
     }
 
     /// Tell the user something went wrong, in a way that survives a one-shot exit.
-    fn report(&self, msg: &str) {
-        if self.oneshot.is_some() {
-            platform::alert(brand::NAME, msg);
-        } else {
-            platform::notify(brand::NAME, msg);
-        }
+    /// Tell the user something, quietly (a corner notice, never a dinging box).
+    fn report(&mut self, msg: &str) {
+        self.queue_notice(msg);
+    }
+
+    pub fn queue_notice(&mut self, msg: &str) {
+        self.notices.push(msg.to_string());
     }
 
     fn close(&mut self, el: &ActiveEventLoop) {
@@ -439,7 +447,7 @@ impl App {
             if let Some(c) = a.overlay.changed_config() {
                 let c = c.clone();
                 if let Err(e) = c.save() {
-                    platform::notify(brand::NAME, &format!("Couldn't save settings: {e:#}"));
+                    self.report(&format!("Couldn't save settings: {e:#}"));
                 }
                 self.cfg = c;
             }
@@ -451,7 +459,11 @@ impl App {
     }
 
     fn end_oneshot(&mut self, el: &ActiveEventLoop) {
-        if self.oneshot.is_some() && self.rec.is_none() {
+        if self.oneshot.is_some()
+            && self.rec.is_none()
+            && self.notice.is_none()
+            && self.notices.is_empty()
+        {
             el.exit();
         }
     }
@@ -469,8 +481,9 @@ impl App {
                 Some(c) => c.set_image(img.width, img.height, &img.rgba),
                 None => Err(anyhow::anyhow!("no clipboard")),
             };
-            if let Err(e) = result {
-                self.report(&format!("Couldn't copy to the clipboard: {e:#}"));
+            match result {
+                Ok(()) => crate::sound::play(&self.cfg, crate::sound::Sound::Copy),
+                Err(e) => self.report(&format!("Couldn't copy to the clipboard: {e:#}")),
             }
         }
         let history = self.cfg.history.clone();
@@ -527,8 +540,11 @@ impl App {
             output::save_png(&folder, img.width, img.height, &img.rgba)
         };
         match result {
-            Ok(p) => println!("{}", p.display()),
-            Err(e) => platform::notify(brand::NAME, &format!("Couldn't save: {e:#}")),
+            Ok(p) => {
+                crate::sound::play(&self.cfg, crate::sound::Sound::Copy);
+                println!("{}", p.display())
+            }
+            Err(e) => self.report(&format!("Couldn't save: {e:#}")),
         }
     }
 
@@ -574,6 +590,7 @@ impl App {
                 keep_open,
             } => {
                 self.copy_text(&text);
+                crate::sound::play(&self.cfg, crate::sound::Sound::Pick);
                 if let Some(a) = self.active.as_mut() {
                     a.overlay
                         .store
@@ -627,15 +644,13 @@ impl App {
             Some(Cmd::Settings) => self.open_settings(el),
             Some(Cmd::Reload) => {
                 self.cfg = Config::load();
-                platform::notify(
-                    brand::NAME,
-                    "Settings reloaded. Restart to apply hotkey changes.",
-                );
+                self.apply_hotkeys(true);
+                self.report("Settings reloaded.");
             }
             Some(Cmd::Autostart) => {
                 let on = !platform::autostart_enabled();
                 if let Err(e) = platform::set_autostart(on) {
-                    platform::notify(brand::NAME, &format!("{e:#}"));
+                    self.report(&format!("{e:#}"));
                 }
                 if let Some(t) = self.tray.as_ref() {
                     t.set_autostart_checked(platform::autostart_enabled());
@@ -706,6 +721,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::RecTick => self.rec_tick(el),
+            UserEvent::NoticeTick => self.notice_tick(el),
             UserEvent::Remote(cmd) => {
                 let job = match cmd.as_str() {
                     "record-gif" => Some(Job::RecordGif),
@@ -734,6 +750,22 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.settings.as_ref().is_some_and(|s| s.window.id() == id) {
             self.settings_event(el, event);
+            return;
+        }
+        if let Some(n) = self.notice.as_mut()
+            && n.window.id() == id
+        {
+            match event {
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                } => {
+                    n.close();
+                    self.notice_tick(el);
+                }
+                WindowEvent::RedrawRequested => n.paint(),
+                _ => {}
+            }
             return;
         }
         if self.rec.as_ref().is_some_and(|r| r.window.id() == id) {
@@ -830,6 +862,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.show_notices(el);
         #[cfg(windows)]
         while let Ok(e) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
             if e.state() == global_hotkey::HotKeyState::Pressed {
@@ -1262,6 +1295,9 @@ impl App {
 
     fn stop_recording(&mut self) {
         if let Some(r) = self.rec.as_mut() {
+            if r.is_recording() {
+                crate::sound::play(&self.cfg, crate::sound::Sound::RecStop);
+            }
             r.stop();
         }
     }
@@ -1284,6 +1320,7 @@ impl App {
         match crate::recui::RecUi::start(el, &self.cfg, kind, area) {
             Ok(ui) => {
                 self.rec = Some(ui);
+                crate::sound::play(&self.cfg, crate::sound::Sound::RecStart);
                 // A small timer thread wakes us a few times a second while the
                 // pill is up; nothing runs once it's gone.
                 if let Some(proxy) = self.proxy.clone() {
@@ -1299,8 +1336,10 @@ impl App {
                     });
                 }
                 // Wayland one-shot runs: let a second press of the bind reach us.
-                if self.oneshot.is_some() {
-                    if let Some(proxy) = self.proxy.clone() {
+                if self.oneshot.is_some()
+                    && let Some(proxy) = self.proxy.clone()
+                {
+                    {
                         crate::ipc::serve(move |cmd| {
                             let _ = proxy.send_event(UserEvent::Remote(cmd));
                         });
@@ -1352,6 +1391,46 @@ impl App {
             }
             WindowEvent::RedrawRequested => r.paint(),
             _ => {}
+        }
+    }
+}
+
+impl App {
+    /// Shows the next queued notice if none is up. Called from about_to_wait.
+    fn show_notices(&mut self, el: &ActiveEventLoop) {
+        if self.notice.is_some() || self.notices.is_empty() {
+            return;
+        }
+        let msg = self.notices.remove(0);
+        let a = crate::color::Rgb::parse(&self.cfg.look.accent)
+            .unwrap_or(crate::color::Rgb(255, 111, 145));
+        match crate::notice::Notice::show(el, &msg, [a.0, a.1, a.2, 255]) {
+            Some(n) => {
+                self.notice = Some(n);
+                // Wake up once its time is over.
+                if let Some(proxy) = self.proxy.clone() {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(9100));
+                        let _ = proxy.send_event(UserEvent::NoticeTick);
+                    });
+                }
+            }
+            None => eprintln!("{}: {msg}", brand::BIN),
+        }
+    }
+
+    fn notice_tick(&mut self, el: &ActiveEventLoop) {
+        if self.notice.as_ref().is_some_and(|n| n.done()) {
+            self.notice = None;
+        }
+        self.show_notices(el);
+        // A one-shot run that only stayed for its message can go now.
+        if self.oneshot.is_some()
+            && self.notice.is_none()
+            && self.active.is_none()
+            && self.rec.is_none()
+        {
+            el.exit();
         }
     }
 }

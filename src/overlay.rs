@@ -2200,6 +2200,46 @@ impl Overlay {
         if let Some(s) = &self.current {
             s.draw(&mut self.frame, t, &mut self.font, &self.base);
         }
+        // Pixelated areas get a thin outline while editing, so they are easy to
+        // find again. It is not part of the copied or saved image.
+        let areas: Vec<Rect> = self
+            .shapes
+            .iter()
+            .chain(self.current.iter())
+            .filter_map(|s| match s {
+                Shape::Pixelate { a, b, .. } => {
+                    Rect::from_ltrb(a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
+                }
+                _ => None,
+            })
+            .collect();
+        for r in areas {
+            let p = PathBuilder::from_rect(r);
+            let mut paint = Paint::default();
+            // Dark under light, so it shows on any background.
+            paint.set_color_rgba8(0, 0, 0, 150);
+            self.frame.stroke_path(
+                &p,
+                &paint,
+                &Stroke {
+                    width: 2.0 * self.ui,
+                    ..Stroke::default()
+                },
+                self.xf,
+                None,
+            );
+            paint.set_color_rgba8(255, 255, 255, 220);
+            self.frame.stroke_path(
+                &p,
+                &paint,
+                &Stroke {
+                    width: 1.0 * self.ui,
+                    ..Stroke::default()
+                },
+                self.xf,
+                None,
+            );
+        }
         if self.mode == Mode::Capture {
             self.draw_dim(fade);
             self.draw_selection(fade);

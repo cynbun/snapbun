@@ -70,12 +70,14 @@ enum Tg {
     HistoryOn,
     UpperHex,
     Audio,
+    Sounds,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Sl {
     Dim,
     Blur,
+    Volume,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -309,7 +311,7 @@ pub fn hotkey_from(physical: &PhysicalKey, mods: ModifiersState) -> Option<Strin
     Some(parts.join("+"))
 }
 
-fn bold_font() -> Font {
+pub fn bold_font() -> Font {
     #[cfg(windows)]
     {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
@@ -447,7 +449,10 @@ impl Settings {
     }
 
     pub fn mouse_up(&mut self) {
-        self.dragging = None;
+        // Let the new volume be heard right away.
+        if self.dragging.take() == Some(Sl::Volume) {
+            crate::sound::play(&self.cfg, crate::sound::Sound::Copy);
+        }
     }
 
     pub fn mouse_down(&mut self) -> Out {
@@ -549,6 +554,12 @@ impl Settings {
 
     fn toggle(&mut self, t: Tg) -> Out {
         self.flips.insert(t, Instant::now());
+        if t == Tg::Sounds && !self.cfg.look.sounds {
+            // Turning sounds on: play one so you know what you get.
+            let mut on = self.cfg.clone();
+            on.look.sounds = true;
+            crate::sound::play(&on, crate::sound::Sound::Copy);
+        }
         let c = &mut self.cfg;
         match t {
             Tg::Autostart => {
@@ -566,6 +577,7 @@ impl Settings {
             Tg::HistoryOn => c.history.enabled = !c.history.enabled,
             Tg::UpperHex => c.picker.uppercase_hex = !c.picker.uppercase_hex,
             Tg::Audio => c.record.audio = !c.record.audio,
+            Tg::Sounds => c.look.sounds = !c.look.sounds,
         }
         Out::Changed { hotkeys: false }
     }
@@ -581,6 +593,7 @@ impl Settings {
             Tg::HistoryOn => c.history.enabled,
             Tg::UpperHex => c.picker.uppercase_hex,
             Tg::Audio => c.record.audio,
+            Tg::Sounds => c.look.sounds,
         }
     }
 
@@ -592,6 +605,7 @@ impl Settings {
         match s {
             Sl::Dim => self.cfg.look.dim = (k * 0.9 * 100.0).round() / 100.0,
             Sl::Blur => self.cfg.look.blur = (k * 40.0).round() as u32,
+            Sl::Volume => self.cfg.look.volume = (k * 100.0).round() / 100.0,
         }
         self.dirty = true;
         Out::Changed { hotkeys: false }
@@ -602,6 +616,10 @@ impl Settings {
             Sl::Dim => (
                 self.cfg.look.dim / 0.9,
                 format!("{}%", (self.cfg.look.dim * 100.0).round() as u32),
+            ),
+            Sl::Volume => (
+                self.cfg.look.volume,
+                format!("{}%", (self.cfg.look.volume * 100.0).round() as u32),
             ),
             Sl::Blur => (
                 self.cfg.look.blur as f32 / 40.0,
@@ -1332,6 +1350,18 @@ impl Settings {
             "Small movements, like the tool highlight sliding",
         );
         self.toggle_at(c, Tg::Animations);
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Sounds",
+            "A soft click when a screenshot is copied or saved, a tick for colours",
+        );
+        self.toggle_at(c, Tg::Sounds);
+        if self.cfg.look.sounds {
+            let c = self.card(l, r, y, "Volume", "Let go of the slider to hear it");
+            self.slider_at(c, Sl::Volume);
+        }
         self.section(l, y, "Appearance");
         let c = self.card(
             l,
