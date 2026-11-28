@@ -1,24 +1,72 @@
-<p align="center"><img src="assets/logo-512.png" width="128" alt="Snapbun"></p>
+<p align="center">
+  <img src="docs/banner.png" alt="Snapbun: quick screenshots, scribbles, recordings and colour picks" width="100%">
+</p>
 
-# Snapbun
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-1c1a22?style=flat-square&logo=windows&logoColor=ff6f91" alt="Windows">
+  <img src="https://img.shields.io/badge/Linux-1c1a22?style=flat-square&logo=linux&logoColor=ff6f91" alt="Linux">
+  <img src="https://img.shields.io/badge/made_with-Rust-ff6f91?style=flat-square&labelColor=1c1a22" alt="Made with Rust">
+  <img src="https://img.shields.io/badge/size-2_MB-ff6f91?style=flat-square&labelColor=1c1a22" alt="2 MB">
+  <img src="https://img.shields.io/badge/license-MIT-ff6f91?style=flat-square&labelColor=1c1a22" alt="MIT">
+</p>
 
-Snapbun is a small screenshot tool for Windows and Linux. Press Print Screen, drag a box, scribble on it if you want, and copy or save it. It also has a colour picker that remembers every colour you pick.
+<p align="center">
+  Press <b>Print Screen</b>, drag a box, scribble on it, and copy, save or record it.<br>
+  One small program. On Windows it waits in the tray as a pixel bunny.
+</p>
 
-It's one 1.7 MB file. While it waits in the background it uses about 3 MB of memory and no CPU. It only creates a window while you're taking a shot.
+<p align="center">
+  <img src="docs/draw.png" alt="Snapbun drawing on a selected area" width="90%">
+</p>
 
 ## What it does
 
-- **Selecting:** drag to pick a region, click a window to take exactly that window (it lights up as you hover), or right-click to take the whole monitor. Drag the edges or corners to resize, drag inside to move it, and use the arrow keys to nudge it a pixel at a time.
-- **Drawing:** pen, line, arrow, rectangle, ellipse, highlighter, text, pixelate (to hide things) and numbered steps. Shift gives straight lines and perfect squares. The mouse wheel changes the size, even halfway through a shape or while typing. The tool you used last is ready as soon as you select.
-- **Colours:** eight default colours, your recently used ones, a row of saved swatches, and a colour wheel with a brightness slider.
-- **Darken and blur:** the sliders button in the toolbar sets how dark the area outside your selection gets, in which colour, and can blur it (off by default). Changes are saved for next time.
-- **Recording:** record the selected area as a GIF or an MP4 video (with sound, if you want). Start from the toolbar, with G or V in the overlay, or with a hotkey that lets you pick an area, a window or a monitor first. A small pill shows the time and a Stop button, and stays out of the recording. Finished recordings are saved and put on the clipboard as a file, ready to paste into a chat.
-- **Copying and saving:** copy to the clipboard, save to a folder in one keystroke, or "save as" anywhere.
-- **Clipboard history:** every shot you copy is also kept in its own history folder, so nothing is lost when you copy something else. It's on by default and keeps the last 200 shots or 500 MB, whichever comes first.
-- **Colour picker:** a magnifier follows the cursor and shows the live pixels under it; the screen keeps running while you pick (Windows; on Linux the screen is frozen while picking). The colour panel in the overlay has its own eyedropper too. Click to copy the hex code, right-click for `rgb()`, and Shift+click to keep picking. Picked colours are kept between runs; press 1-9 to copy one again.
-- **Quiet:** Snapbun makes no sounds. Messages show as a small notice in the corner, never as a popup.
-- **Pixelate outline:** pixelated areas get a thin outline while you edit, so they are easy to see. It is not part of the copied image.
-- **Settings:** a settings window in the style of Windows 11 (tray menu > Settings, or `snapbun settings`). Changes apply right away, hotkeys included. Everything is also in a plain text file for advanced options.
+### Select
+
+Drag an area, or click a window to take exactly that window. Hover over a window for two seconds and it lights up, so you can see what a click would take. Right-click takes the whole monitor. After that, drag the edges to resize, drag inside to move, or nudge it with the arrow keys.
+
+### Draw
+
+Pen, line, arrow, rectangle, ellipse, highlighter, text, pixelate and numbered steps. The mouse wheel changes the size, even halfway through a shape. The tool you used last is ready as soon as you select.
+
+The toolbar sits under the selection. The GIF and video buttons and a separate close button sit at its top-right corner.
+
+### Copy, save, record
+
+Copy to the clipboard, save with Ctrl+S, or record the area. Videos are MP4 at 24, 30 or 60 fps, with your computer's sound if you want it. GIFs run at 10, 15 or 30 fps. Recordings are saved in `Screenshots/Recordings` and put on the clipboard as a file, so you can paste them straight into a chat. To stop, press the record hotkey again, Alt+Shift+S, or the stop button on the small recording bar.
+
+Shift+Print Screen is the quick version: pick an area, window or monitor and it's copied at once, no toolbar.
+
+<table>
+  <tr>
+    <td width="58%"><img src="docs/colours.png" alt="Colour panel"></td>
+    <td width="42%"><img src="docs/picker.png" alt="Colour picker magnifier"></td>
+  </tr>
+  <tr>
+    <td valign="top"><b>Colours.</b> Eight defaults, your recent colours, saved swatches, a colour wheel, and an eyedropper that picks any pixel on the screen.</td>
+    <td valign="top"><b>Colour picker.</b> A magnifier follows the cursor. On Windows it reads the live screen, so video and animations keep moving while you pick. Click to copy the hex code, right-click for <code>rgb()</code>.</td>
+  </tr>
+</table>
+
+### The tray
+
+<p align="center">
+  <img src="docs/tray.png" alt="Snapbun tray menu with the clipboard history open" width="80%">
+</p>
+
+Left-click the bunny for a screenshot. Right-click it for the menu. **Clipboard history** shows your last shots as thumbnails; click one to copy it again. **Picked colours** does the same for colours. Everything you copy is also kept in a history folder (200 shots or 500 MB, oldest go first), so a shot isn't lost when you copy something else.
+
+### Light and quiet
+
+About 2 MB on disk and around 3 MB of memory while it waits, with no CPU use. Its windows only exist while you take a shot. It makes no sounds and shows no popups; anything it needs to tell you shows up as a small notice in the corner.
+
+<p align="center">
+  <img src="docs/settings.png" alt="Settings window" width="80%">
+</p>
+
+### Settings
+
+A Windows 11 style settings window that follows your dark or light theme. Changes apply right away. Set hotkeys by clicking a box and pressing the keys, and set how dark or blurred the outside of the selection gets, where shots are saved, the history limits, recording and the colour picker.
 
 ## Keys
 
@@ -34,7 +82,9 @@ It's one 1.7 MB file. While it waits in the background it uses about 3 MB of mem
 
 If another program already has one of these keys (Lightshot does), Snapbun moves that action to a nearby combination, tells you which, and shows the real key in the tray menu.
 
-**Inside the overlay:**
+<details>
+<summary><b>Keys inside the overlay</b></summary>
+<br>
 
 | Key | Does |
 |---|---|
@@ -43,7 +93,9 @@ If another program already has one of these keys (Lightshot does), Snapbun moves
 | C | open the colour panel |
 | F | filled or outlined shapes |
 | G / V | record the selection as a GIF / video |
-| mouse wheel | size (zoom in the picker) |
+| mouse wheel | size |
+| Shift while drawing | straight lines and squares |
+| arrow keys | move the selection (Shift: 10 px, Ctrl: resize) |
 | Enter or Ctrl+C | copy and close |
 | Ctrl+S | save to your screenshots folder |
 | Ctrl+Shift+S | save as... |
@@ -53,18 +105,21 @@ If another program already has one of these keys (Lightshot does), Snapbun moves
 | right-click | before selecting: take the monitor; after: drop the current tool |
 | middle-click | close without doing anything |
 
+In text, Enter starts a new line and Esc or Ctrl+Enter finishes.
+
 **Colour picker:** click to copy hex, right-click to copy `rgb()`, Shift+click to keep picking, 1-9 to copy from history, arrow keys to move one pixel, mouse wheel to zoom.
+
+</details>
 
 ## Install
 
 ### Windows
 
-Run `snapbun-<version>-setup.exe`. It installs for your user only and doesn't ask for admin. You can tick:
+Run `snapbun-<version>-setup.exe`. It installs for your user only and doesn't ask for admin. It asks where to install (default `%LOCALAPPDATA%\Programs\Snapbun`) and where to save screenshots (default `Pictures\Screenshots`; recordings go in a `Recordings` folder inside it). Then you can tick:
 
-- **Start with Windows.**
-- **Let Snapbun use the Print Screen key.** Windows 11 normally sends Print Screen to the Snipping Tool. You can change this back any time in Settings > Accessibility > Keyboard. If you skip it, Snapbun offers to change it the first time it starts.
-
-Snapbun then sits in the tray. Left-click the bunny for a screenshot; right-click it for the menu (folders, settings, start with Windows, quit).
+- Start with Windows.
+- Let Snapbun use the Print Screen key. Windows 11 normally sends Print Screen to the Snipping Tool. You can change this back any time in Windows' Settings > Accessibility > Keyboard. If you skip it, Snapbun tells you once with a small notice, and Snapbun's Settings > Hotkeys has a "Turn it off" button.
+- A desktop shortcut, and adding `snapbun` to PATH so it works in a terminal. Both are off by default.
 
 ### Linux
 
@@ -74,8 +129,8 @@ sh installer/linux/install.sh
 
 This builds Snapbun if needed and puts it in `~/.local/bin`, with an icon and a menu entry.
 
-- **X11:** run `snapbun` once, or `snapbun autostart on`, and it listens for Print Screen.
-- **Wayland:** apps can't grab global keys, so let your compositor do it. Install `grim` for capturing. For Hyprland:
+- **X11:** run `snapbun` once, or `snapbun autostart on`, and it listens for the hotkeys.
+- **Wayland:** apps can't grab global keys, so let your compositor do it. Install `grim` for capturing, and `wf-recorder` or `ffmpeg` for recording. For Hyprland:
 
 ```
 bind = , Print, exec, snapbun capture
@@ -86,50 +141,60 @@ bind = ALT SHIFT, G, exec, snapbun record gif
 bind = ALT SHIFT, R, exec, snapbun record video
 ```
 
-The Linux version has no tray icon on purpose, because the usual tray libraries pull in GTK and would make the app several times bigger. Everything is available from the command line.
+The Linux version has no tray icon on purpose, because the usual tray libraries pull in GTK and would make the app several times bigger. Everything is available from the command line. The colour picker there works on a frozen copy of the screen.
 
 ## Command line
+
+<details>
+<summary><b>All commands</b></summary>
+<br>
 
 ```
 snapbun                 run in the background and listen for hotkeys
 snapbun capture         open the screenshot overlay now
+snapbun quick           pick an area, window or monitor; copied at once
 snapbun pick            open the colour picker now
 snapbun full            copy the whole screen to the clipboard
+snapbun record gif      record an area as a GIF (run again to stop; also: record video)
 snapbun colors          list picked colours
 snapbun history         list clipboard history (history open, history clear)
-snapbun settings        open the settings file (settings path just prints it)
+snapbun settings        open the settings window
+snapbun settings file   open the settings file (settings path just prints where it is)
 snapbun autostart on    start with the system (autostart off)
 snapbun doctor          check that capture, clipboard and hotkeys work here
 ```
 
-## Settings
+</details>
 
-`snapbun settings` opens the file:
+## Settings file
+
+The settings window writes to a plain text file, which you can also edit by hand. `snapbun settings file` opens it:
 
 - Windows: `%APPDATA%\cynbun\snapbun\config\config.toml`
 - Linux: `~/.config/snapbun/config.toml`
 
-Every option is listed with its default. Delete a line to get the default back. The main ones are:
+Every option is listed with its default. Delete a line to get the default back. The sections are:
 
 - `[hotkeys]`: the global keys.
 - `[keys]`: the keys inside the overlay.
-- `[save] folder`: where Ctrl+S saves. Empty means `Pictures/Screenshots`.
-- `[save] save_on_copy`: also save a file every time you copy. Off by default.
-- `[save] enter_action`: whether Enter copies or saves.
+- `[save]`: the folder Ctrl+S saves to (empty means `Pictures/Screenshots`), whether copying also saves a file, and whether Enter copies or saves.
 - `[history]`: turn the clipboard history on or off, and set its limits.
-- `[look]`: turn animations on or off, how dark the outside gets (`dim`), the outside blur (`blur`, 0 is off), the accent colour and the default palette. The first three can also be set from the sliders button in the overlay.
+- `[record]`: system sound in videos, frame rates, and how long a GIF may run (30 seconds by default, 0 for no limit).
+- `[look]`: animations, how dark the outside gets (`dim`), the outside blur (`blur`, 0 is off), the accent colour and the default palette. The sliders button in the overlay sets dim and blur too.
 - `[picker]`: what left- and right-click copy (`hex`, `rgb` or `hsl`), uppercase hex, and how many picked colours to remember.
 
 Picked colours, saved swatches and the last tool you used are stored in `colors.json` next to the clipboard history.
 
 ## Building
 
-You need Rust 1.85 or newer.
+You need Rust 1.88 or newer.
 
 ```sh
 cargo build --release
 cargo test
 ```
+
+This also builds `snapbun-cli`, which only matters on Windows. The installer ships it as `snapbun.com` next to `snapbun.exe`. Typing `snapbun` in a terminal runs the .com first, which starts the .exe with the terminal attached, so you see its output.
 
 The Windows installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php):
 
@@ -139,20 +204,27 @@ powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1
 
 This writes `dist\snapbun-<version>-setup.exe`.
 
+The images in `docs/` are drawn by the app's own UI code on a made-up desktop, so they never contain anything from a real screen. To redraw them after changing the look:
+
+```sh
+cargo build
+./target/debug/snapbun __readme-art docs
+```
+
 ## Renaming
 
 The name lives in `src/brand.rs`: display name, command name, folder names and file prefix. To rename the app:
 
 1. Change `src/brand.rs`.
-2. Change `name` in `Cargo.toml`.
-3. Change the `#define` lines at the top of `installer/windows/snapbun.iss`.
+2. In `Cargo.toml`, change the package `name`, `default-run` and the two `[[bin]]` names.
+3. Change the `#define` lines at the top of `installer/windows/snapbun.iss`, then the few places in that file that still spell out `snapbun`: `OutputBaseFilename`, the PATH option and the `snapbun-cli.exe`/`snapbun.com` line in `[Files]`. Rename the file itself too, and the name in `installer/windows/build.ps1`.
 4. Change `BIN`/`NAME` in `installer/linux/install.sh`.
 
 The logo is the bunny grid at the top of `src/logo.rs` (the dark badge is drawn around it). Edit the rows, then run `snapbun __assets assets` to regenerate the PNG and ICO files.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
 
 ## Credits
 

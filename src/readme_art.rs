@@ -50,10 +50,9 @@ fn save(pm: &Pixmap, path: &Path) {
     let _ = crate::output::write_png(path, pm.width(), pm.height(), &rgba);
 }
 
-/// A soft plum-to-rose wallpaper with a few pixel sparkles, and a made-up app
-/// window on it, so the overlay has something to frame.
-fn fake_desktop(w: u32, h: u32) -> Pixmap {
-    let mut pm = Pixmap::new(w, h).expect("desktop");
+/// A soft plum-to-rose wallpaper with a few pixel sparkles.
+fn wallpaper(w: u32, h: u32) -> Pixmap {
+    let mut pm = Pixmap::new(w, h).expect("wallpaper");
     {
         let d = pm.data_mut();
         for y in 0..h {
@@ -82,6 +81,13 @@ fn fake_desktop(w: u32, h: u32) -> Pixmap {
             pm.fill_rect(r, &paint([255, 214, 226, 140]), Transform::identity(), None);
         }
     }
+    pm
+}
+
+/// The wallpaper with a made-up app window on it, so the overlay has
+/// something to frame.
+fn fake_desktop(w: u32, h: u32) -> Pixmap {
+    let mut pm = wallpaper(w, h);
     // The made-up window.
     let (wx, wy, ww, wh) = (
         w as f32 * 0.16,
@@ -212,26 +218,26 @@ pub fn write_all(dir: &Path) -> anyhow::Result<()> {
         1.0,
         vec![],
     );
-    o.mouse_move((180.0, 150.0));
+    o.mouse_move((180.0, 108.0));
     o.mouse_down(false);
     o.mouse_move((1000.0, 690.0));
     o.mouse_up();
     key(&mut o, "a");
-    o.mouse_move((900.0, 270.0));
+    o.mouse_move((912.0, 336.0));
     o.mouse_down(false);
-    o.mouse_move((690.0, 420.0));
+    o.mouse_move((562.0, 452.0));
     o.mouse_up();
     key(&mut o, "n");
-    o.mouse_move((925.0, 250.0));
+    o.mouse_move((940.0, 316.0));
     o.mouse_down(false);
     o.mouse_up();
     key(&mut o, "r");
-    o.mouse_move((262.0, 314.0));
+    o.mouse_move((343.0, 381.0));
     o.mouse_down(false);
-    o.mouse_move((660.0, 640.0));
+    o.mouse_move((539.0, 577.0));
     o.mouse_up();
     key(&mut o, "t");
-    o.mouse_move((710.0, 470.0));
+    o.mouse_move((745.0, 186.0));
     o.mouse_down(false);
     o.mouse_up();
     for c in "look, a bunny".chars() {
@@ -242,6 +248,7 @@ pub fn write_all(dir: &Path) -> anyhow::Result<()> {
     o.mouse_move((1300.0, 820.0));
     o.render();
     save(&o.frame, &dir.join("draw.png"));
+    let drawn = crop(&o.frame, 180, 108, 820, 582);
 
     // 2. The colour panel.
     key(&mut o, "c");
@@ -263,15 +270,26 @@ pub fn write_all(dir: &Path) -> anyhow::Result<()> {
         1.0,
         vec![],
     );
-    p.mouse_move((470.0, 488.0));
+    // On the pink lining of the right ear, next to the white, so the
+    // magnifier shows both.
+    p.mouse_move((464.0, 447.0));
     p.render();
     save(&crop(&p.frame, 250, 330, 560, 440), &dir.join("picker.png"));
 
     // 4. Settings window.
-    let mut s = crate::settings::Settings::new(cfg, 900, 600, 1.0);
+    let mut s = crate::settings::Settings::new(cfg, 900, 640, 1.0);
     s.show_page(crate::settings::Settings::pages()[1]);
     s.render();
     save(&s.frame, &dir.join("settings.png"));
+
+    // 5. The tray menu, with thumbnails made from the images above.
+    let thumbs = [
+        drawn,
+        crop(&o.frame, 330, 260, 1070, 600),
+        crop(&desk, 224, 120, 756, 568),
+        s.frame.clone(),
+    ];
+    tray_menu(&dir.join("tray.png"), &thumbs);
 
     banner(&dir.join("banner.png"))?;
     Ok(())
@@ -435,4 +453,337 @@ fn banner(path: &Path) -> anyhow::Result<()> {
     );
     save(&pm, path);
     Ok(())
+}
+
+/// Scales `src` to fit a `w` x `h` box (centred, like the real history
+/// thumbnails) on a dark background.
+fn thumbnail(src: &Pixmap, w: u32, h: u32) -> Pixmap {
+    let mut t = Pixmap::new(w, h).expect("thumb");
+    t.fill(tiny_skia::Color::from_rgba8(24, 22, 30, 255));
+    let k = (w as f32 / src.width() as f32).min(h as f32 / src.height() as f32);
+    let ox = (w as f32 - src.width() as f32 * k) / 2.0;
+    let oy = (h as f32 - src.height() as f32 * k) / 2.0;
+    t.draw_pixmap(
+        0,
+        0,
+        src.as_ref(),
+        &tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bicubic,
+            ..Default::default()
+        },
+        Transform::from_row(k, 0.0, 0.0, k, ox, oy),
+        None,
+    );
+    t
+}
+
+fn stroke_line(pm: &mut Pixmap, pts: &[(f32, f32)], width: f32, c: [u8; 4]) {
+    let mut pb = PathBuilder::new();
+    for (i, (x, y)) in pts.iter().enumerate() {
+        if i == 0 {
+            pb.move_to(*x, *y);
+        } else {
+            pb.line_to(*x, *y);
+        }
+    }
+    if let Some(p) = pb.finish() {
+        let st = tiny_skia::Stroke {
+            width,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(&p, &paint(c), &st, Transform::identity(), None);
+    }
+}
+
+/// A soft drop shadow: a few stacked, growing rounded rectangles.
+fn shadow(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    for i in 1..=8 {
+        let g = i as f32 * 2.0;
+        rrect(
+            pm,
+            x - g,
+            y - g + 6.0,
+            w + g * 2.0,
+            h + g * 2.0,
+            r + g,
+            [0, 0, 0, 9],
+        );
+    }
+}
+
+/// A Windows 11 style dark menu frame.
+fn menu_frame(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, u: f32) {
+    shadow(pm, x, y, w, h, 8.0 * u);
+    rrect(
+        pm,
+        x - u,
+        y - u,
+        w + 2.0 * u,
+        h + 2.0 * u,
+        9.0 * u,
+        [70, 68, 76, 255],
+    );
+    rrect(pm, x, y, w, h, 8.0 * u, [44, 43, 48, 255]);
+}
+
+fn hline(pm: &mut Pixmap, x: f32, y: f32, w: f32, t: f32, c: [u8; 4]) {
+    if let Some(r) = Rect::from_xywh(x, y, w, t) {
+        pm.fill_rect(r, &paint(c), Transform::identity(), None);
+    }
+}
+
+enum Row {
+    Item(&'static str, &'static str),
+    Sub(&'static str),
+    Check(&'static str),
+    Sep,
+}
+
+/// The tray menu with the Clipboard history submenu open, above a Windows 11
+/// taskbar on the made-up wallpaper. Items and wording match src/tray.rs.
+fn tray_menu(path: &Path, sources: &[Pixmap]) {
+    let u = 1.5f32;
+    let (w, h) = (1200u32, 720u32);
+    let (wf, hf) = (w as f32, h as f32);
+    let mut pm = wallpaper(w, h);
+    let mut font = Font::load(None);
+    let fs = 14.0 * u;
+    let lh = font.line_height(fs);
+    let hint = [170, 166, 178, 255];
+    let sep = [64, 62, 70, 255];
+
+    // Taskbar with the tray corner: overflow chevron, the bunny, the clock.
+    let tb = 48.0 * u;
+    hline(&mut pm, 0.0, hf - tb, wf, tb, [30, 29, 36, 255]);
+    hline(&mut pm, 0.0, hf - tb, wf, u, [58, 56, 66, 255]);
+    let ty = hf - tb / 2.0;
+    let cs = 12.5 * u;
+    let clock_r = wf - 14.0 * u;
+    for (t, yy) in [("14:32", ty - font.line_height(cs)), ("28-11-2026", ty)] {
+        let tw = font.measure(t, cs).0;
+        font.draw(&mut pm, t, clock_r - tw, yy, cs, TEXT);
+    }
+    let icon_c = clock_r - font.measure("28-11-2026", cs).0 - 30.0 * u;
+    rrect(
+        &mut pm,
+        icon_c - 17.0 * u,
+        ty - 19.0 * u,
+        34.0 * u,
+        38.0 * u,
+        5.0 * u,
+        [255, 255, 255, 22],
+    );
+    let isz = (24.0 * u) as u32;
+    let logo = crate::logo::rgba_at(isz);
+    if let Some(lp) = Pixmap::from_vec(logo, tiny_skia::IntSize::from_wh(isz, isz).expect("size")) {
+        pm.draw_pixmap(
+            (icon_c - isz as f32 / 2.0) as i32,
+            (ty - isz as f32 / 2.0) as i32,
+            lp.as_ref(),
+            &tiny_skia::PixmapPaint {
+                quality: tiny_skia::FilterQuality::Nearest,
+                ..Default::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+    let chev_x = icon_c - 40.0 * u;
+    stroke_line(
+        &mut pm,
+        &[
+            (chev_x - 5.0 * u, ty + 2.5 * u),
+            (chev_x, ty - 2.5 * u),
+            (chev_x + 5.0 * u, ty + 2.5 * u),
+        ],
+        1.4 * u,
+        TEXT,
+    );
+
+    // Main menu.
+    let rows = [
+        Row::Item("Take a screenshot", "PrintScreen"),
+        Row::Item("Pick a colour", "Alt+Shift+C"),
+        Row::Item("Copy the whole screen", "Ctrl+PrintScreen"),
+        Row::Sep,
+        Row::Sub("Clipboard history"),
+        Row::Sub("Picked colours"),
+        Row::Sep,
+        Row::Item("Open screenshots folder", ""),
+        Row::Sep,
+        Row::Item("Settings...", ""),
+        Row::Item("Reload settings", ""),
+        Row::Check("Start with Windows"),
+        Row::Sep,
+        Row::Item("Quit Snapbun", ""),
+    ];
+    let ih = 30.0 * u;
+    let sh = 9.0 * u;
+    let pad = 4.0 * u;
+    let mw = 310.0 * u;
+    let mh: f32 = pad * 2.0
+        + rows
+            .iter()
+            .map(|r| if matches!(r, Row::Sep) { sh } else { ih })
+            .sum::<f32>();
+    let mx = icon_c - mw + 40.0 * u;
+    let my = hf - tb - mh - 10.0 * u;
+    menu_frame(&mut pm, mx, my, mw, mh, u);
+    let text_x = mx + 38.0 * u;
+    let mut y = my + pad;
+    let mut sub_y = y;
+    for r in &rows {
+        let text_y = y + (ih - lh) / 2.0;
+        match r {
+            Row::Sep => {
+                hline(&mut pm, mx + u, y + sh / 2.0, mw - 2.0 * u, u, sep);
+                y += sh;
+                continue;
+            }
+            Row::Item(t, k) => {
+                font.draw(&mut pm, t, text_x, text_y, fs, TEXT);
+                if !k.is_empty() {
+                    let kw = font.measure(k, fs).0;
+                    font.draw(&mut pm, k, mx + mw - 20.0 * u - kw, text_y, fs, hint);
+                }
+            }
+            Row::Sub(t) => {
+                if *t == "Clipboard history" {
+                    sub_y = y;
+                    rrect(
+                        &mut pm,
+                        mx + pad,
+                        y,
+                        mw - pad * 2.0,
+                        ih,
+                        4.0 * u,
+                        [255, 255, 255, 18],
+                    );
+                }
+                font.draw(&mut pm, t, text_x, text_y, fs, TEXT);
+                let (cx, cy) = (mx + mw - 22.0 * u, y + ih / 2.0);
+                stroke_line(
+                    &mut pm,
+                    &[
+                        (cx - 2.5 * u, cy - 5.0 * u),
+                        (cx + 2.5 * u, cy),
+                        (cx - 2.5 * u, cy + 5.0 * u),
+                    ],
+                    1.2 * u,
+                    TEXT,
+                );
+            }
+            Row::Check(t) => {
+                let (cx, cy) = (mx + 20.0 * u, y + ih / 2.0);
+                stroke_line(
+                    &mut pm,
+                    &[
+                        (cx - 5.0 * u, cy),
+                        (cx - 1.5 * u, cy + 3.5 * u),
+                        (cx + 5.5 * u, cy - 4.5 * u),
+                    ],
+                    1.4 * u,
+                    TEXT,
+                );
+                font.draw(&mut pm, t, text_x, text_y, fs, TEXT);
+            }
+        }
+        y += ih;
+    }
+
+    // Clipboard history submenu, opened to the left because the tray sits
+    // in the screen's corner.
+    let (tw, th) = (48.0 * u, 32.0 * u);
+    let sih = th + 10.0 * u;
+    let labels = [
+        "Today 14:31:52",
+        "Today 14:28:10",
+        "Today 13:05:47",
+        "27 Nov 22:14",
+    ];
+    let sw = 250.0 * u;
+    let shh = pad * 2.0 + sih * labels.len() as f32 + sh + ih;
+    let sx = mx - sw + 2.0 * u;
+    let sy = sub_y - pad;
+    menu_frame(&mut pm, sx, sy, sw, shh, u);
+    let label_x = sx + 28.0 * u + tw;
+    let mut y = sy + pad;
+    for (i, label) in labels.iter().enumerate() {
+        if i == 0 {
+            rrect(
+                &mut pm,
+                sx + pad,
+                y,
+                sw - pad * 2.0,
+                sih,
+                4.0 * u,
+                [255, 255, 255, 18],
+            );
+        }
+        if let Some(src) = sources.get(i) {
+            let t = thumbnail(src, tw as u32, th as u32);
+            pm.draw_pixmap(
+                (sx + 14.0 * u) as i32,
+                (y + (sih - th) / 2.0) as i32,
+                t.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+        }
+        font.draw(&mut pm, label, label_x, y + (sih - lh) / 2.0, fs, TEXT);
+        y += sih;
+    }
+    hline(&mut pm, sx + u, y + sh / 2.0, sw - 2.0 * u, u, sep);
+    y += sh;
+    font.draw(
+        &mut pm,
+        "Open the folder",
+        label_x,
+        y + (ih - lh) / 2.0,
+        fs,
+        TEXT,
+    );
+
+    // Mouse pointer resting on the newest shot.
+    let (px, py) = (sx + sw * 0.8, sy + pad + sih * 0.55);
+    let s = u * 1.1;
+    let arrow = [
+        (0.0, 0.0),
+        (0.0, 17.0),
+        (4.0, 13.0),
+        (7.0, 19.5),
+        (9.5, 18.5),
+        (6.5, 12.0),
+        (12.0, 12.0),
+    ];
+    let mut pb = PathBuilder::new();
+    for (i, (ax, ay)) in arrow.iter().enumerate() {
+        let (qx, qy) = (px + ax * s, py + ay * s);
+        if i == 0 {
+            pb.move_to(qx, qy);
+        } else {
+            pb.line_to(qx, qy);
+        }
+    }
+    pb.close();
+    if let Some(p) = pb.finish() {
+        pm.fill_path(
+            &p,
+            &paint([255, 255, 255, 255]),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        let st = tiny_skia::Stroke {
+            width: 1.2 * u,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        pm.stroke_path(&p, &paint([0, 0, 0, 255]), &st, Transform::identity(), None);
+    }
+
+    save(&pm, path);
 }
