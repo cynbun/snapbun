@@ -8,14 +8,15 @@ It's one 1.7 MB file. While it waits in the background it uses about 3 MB of mem
 
 ## What it does
 
-- **Selecting:** drag to pick a region, or click once to take the whole monitor. Drag the edges or corners to resize, drag inside to move it, and use the arrow keys to nudge it a pixel at a time.
-- **Drawing:** pen, line, arrow, rectangle, ellipse, highlighter, text, pixelate (to hide things) and numbered steps. Shift gives straight lines and perfect squares. The mouse wheel changes the size.
+- **Selecting:** drag to pick a region, click a window to take exactly that window (it lights up as you hover), or right-click to take the whole monitor. Drag the edges or corners to resize, drag inside to move it, and use the arrow keys to nudge it a pixel at a time.
+- **Drawing:** pen, line, arrow, rectangle, ellipse, highlighter, text, pixelate (to hide things) and numbered steps. Shift gives straight lines and perfect squares. The mouse wheel changes the size, even halfway through a shape or while typing. The tool you used last is ready as soon as you select.
 - **Colours:** eight default colours, your recently used ones, a row of saved swatches, and a colour wheel with a brightness slider.
-- **Darken and blur:** the sliders button in the toolbar sets how dark the area outside your selection gets, and can blur it (off by default). Changes are saved for next time.
+- **Darken and blur:** the sliders button in the toolbar sets how dark the area outside your selection gets, in which colour, and can blur it (off by default). Changes are saved for next time.
+- **Recording:** record the selected area as a GIF or an MP4 video (with sound, if you want). Start from the toolbar, with G or V in the overlay, or with a hotkey that lets you pick an area, a window or a monitor first. A small pill shows the time and a Stop button, and stays out of the recording. Finished recordings are saved and put on the clipboard as a file, ready to paste into a chat.
 - **Copying and saving:** copy to the clipboard, save to a folder in one keystroke, or "save as" anywhere.
 - **Clipboard history:** every shot you copy is also kept in its own history folder, so nothing is lost when you copy something else. It's on by default and keeps the last 200 shots or 500 MB, whichever comes first.
 - **Colour picker:** a magnifier shows the pixels under the cursor. Click to copy the hex code, right-click for `rgb()`, and Shift+click to keep picking. Picked colours are kept between runs; press 1-9 to copy one again.
-- **Settings:** every key and option lives in a plain text settings file.
+- **Settings:** a settings window in the style of Windows 11 (tray menu > Settings, or `snapbun settings`). Changes apply right away, hotkeys included. Everything is also in a plain text file for advanced options.
 
 ## Keys
 
@@ -24,6 +25,8 @@ It's one 1.7 MB file. While it waits in the background it uses about 3 MB of mem
 | Screenshot | Print Screen |
 | Colour picker | Shift + Print Screen |
 | Whole screen straight to the clipboard | Ctrl + Print Screen |
+| Record a GIF (pick an area, window or monitor first; press again to stop) | Alt + Shift + G |
+| Record a video | Alt + Shift + R |
 
 If another program already has one of these keys (Lightshot does), Snapbun moves that action to a nearby combination, tells you which, and shows the real key in the tray menu.
 
@@ -35,13 +38,15 @@ If another program already has one of these keys (Lightshot does), Snapbun moves
 | I | pick a colour from the screen |
 | C | open the colour panel |
 | F | filled or outlined shapes |
+| G / V | record the selection as a GIF / video |
 | mouse wheel | size (zoom in the picker) |
 | Enter or Ctrl+C | copy and close |
 | Ctrl+S | save to your screenshots folder |
 | Ctrl+Shift+S | save as... |
 | Ctrl+Z / Ctrl+Y | undo / redo |
-| Esc | back out one step: closes a panel, then drops the tool, then closes the overlay (if you drew something, it asks you to press Esc once more) |
-| right-click | drop the current tool |
+| Esc | closes a panel or drops the tool if one is active, otherwise closes the overlay |
+| click (no drag) | take the window under the cursor |
+| right-click | before selecting: take the monitor; after: drop the current tool |
 | middle-click | close without doing anything |
 
 **Colour picker:** click to copy hex, right-click to copy `rgb()`, Shift+click to keep picking, 1-9 to copy from history, arrow keys to move one pixel, mouse wheel to zoom.

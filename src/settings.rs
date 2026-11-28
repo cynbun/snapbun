@@ -55,6 +55,7 @@ pub enum Hk {
     Capture,
     Pick,
     Full,
+    Quick,
     Gif,
     Video,
 }
@@ -125,12 +126,16 @@ enum Ctl {
 pub enum Out {
     Nothing,
     /// Settings changed: save them. `hotkeys` means re-register too.
-    Changed { hotkeys: bool },
+    Changed {
+        hotkeys: bool,
+    },
     /// Clear the colour picker history (it lives in the store, which the app owns).
     ClearPicked,
 }
 
-const DIMS: [&str; 6] = ["#000000", "#1b1029", "#0b1d3a", "#0f2a1c", "#3a1020", "#ffffff"];
+const DIMS: [&str; 6] = [
+    "#000000", "#1b1029", "#0b1d3a", "#0f2a1c", "#3a1020", "#ffffff",
+];
 
 const ACCENTS: [&str; 8] = [
     "#ff6f91", "#e94560", "#ff9f43", "#f6c90e", "#2ecc71", "#00a8e8", "#7c5cff", "#c0703a",
@@ -224,7 +229,10 @@ fn outline(pm: &mut Pixmap, r: Rect, radius: f32, w: f32, c: [u8; 4]) {
         let mut paint = Paint::default();
         paint.set_color_rgba8(c[0], c[1], c[2], c[3]);
         paint.anti_alias = true;
-        let s = Stroke { width: w, ..Stroke::default() };
+        let s = Stroke {
+            width: w,
+            ..Stroke::default()
+        };
         pm.stroke_path(&p, &paint, &s, Transform::identity(), None);
     }
 }
@@ -265,9 +273,16 @@ pub fn pretty_hotkey(s: &str) -> String {
 /// Turns a key press into a hotkey string that global-hotkey understands.
 /// Returns None for modifier-only presses.
 pub fn hotkey_from(physical: &PhysicalKey, mods: ModifiersState) -> Option<String> {
-    let PhysicalKey::Code(code) = physical else { return None };
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
     let name = format!("{code:?}");
-    if name.contains("Shift") || name.contains("Control") || name.contains("Alt") || name.contains("Super") || name.contains("Meta") {
+    if name.contains("Shift")
+        || name.contains("Control")
+        || name.contains("Alt")
+        || name.contains("Super")
+        || name.contains("Meta")
+    {
         return None;
     }
     let key = if let Some(l) = name.strip_prefix("Key").filter(|l| l.len() == 1) {
@@ -298,7 +313,9 @@ fn bold_font() -> Font {
     #[cfg(windows)]
     {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-        let p = std::path::Path::new(&windir).join("Fonts").join("seguisb.ttf");
+        let p = std::path::Path::new(&windir)
+            .join("Fonts")
+            .join("seguisb.ttf");
         Font::load(Some(&p.to_string_lossy()))
     }
     #[cfg(not(windows))]
@@ -372,7 +389,11 @@ impl Settings {
     /// Something is moving (a switch flipping), so keep drawing frames.
     pub fn animating(&self) -> bool {
         let quick = |t: &Instant| t.elapsed() < Duration::from_millis(160);
-        self.flips.values().any(quick) || self.note.as_ref().is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(3200))
+        self.flips.values().any(quick)
+            || self
+                .note
+                .as_ref()
+                .is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(3200))
     }
 
     pub fn needs_redraw(&mut self) -> bool {
@@ -411,7 +432,11 @@ impl Settings {
     }
 
     fn hit(&self, p: (f32, f32)) -> Option<Ctl> {
-        self.hits.iter().rev().find(|(r, _)| contains(r, p)).map(|(_, c)| *c)
+        self.hits
+            .iter()
+            .rev()
+            .find(|(r, _)| contains(r, p))
+            .map(|(_, c)| *c)
     }
 
     pub fn scroll(&mut self, lines: f32) {
@@ -430,7 +455,9 @@ impl Settings {
         // Clicking anywhere else stops waiting for a hotkey.
         let was_capturing = self.capturing.take().is_some();
         self.dirty = true;
-        let Some(ctl) = self.hit(p) else { return Out::Nothing };
+        let Some(ctl) = self.hit(p) else {
+            return Out::Nothing;
+        };
         match ctl {
             Ctl::Nav(page) => self.show_page(page),
             Ctl::Toggle(t) => return self.toggle(t),
@@ -475,7 +502,9 @@ impl Settings {
                 self.capturing = None;
                 return Out::Nothing;
             }
-            Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete) if self.mods.is_empty() => {
+            Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete)
+                if self.mods.is_empty() =>
+            {
                 self.capturing = None;
                 self.set_hotkey(field, String::new());
                 return Out::Changed { hotkeys: true };
@@ -486,7 +515,8 @@ impl Settings {
             return Out::Nothing;
         };
         if combo.parse::<global_hotkey::hotkey::HotKey>().is_err() {
-            self.hotkey_notes.insert(field, "That key can't be used as a hotkey.".into());
+            self.hotkey_notes
+                .insert(field, "That key can't be used as a hotkey.".into());
             self.capturing = None;
             return Out::Nothing;
         }
@@ -500,6 +530,7 @@ impl Settings {
             Hk::Capture => self.cfg.hotkeys.capture = v,
             Hk::Pick => self.cfg.hotkeys.pick_color = v,
             Hk::Full => self.cfg.hotkeys.full_to_clipboard = v,
+            Hk::Quick => self.cfg.hotkeys.quick_capture = v,
             Hk::Gif => self.cfg.hotkeys.record_gif = v,
             Hk::Video => self.cfg.hotkeys.record_video = v,
         }
@@ -510,6 +541,7 @@ impl Settings {
             Hk::Capture => &self.cfg.hotkeys.capture,
             Hk::Pick => &self.cfg.hotkeys.pick_color,
             Hk::Full => &self.cfg.hotkeys.full_to_clipboard,
+            Hk::Quick => &self.cfg.hotkeys.quick_capture,
             Hk::Gif => &self.cfg.hotkeys.record_gif,
             Hk::Video => &self.cfg.hotkeys.record_video,
         }
@@ -553,7 +585,9 @@ impl Settings {
     }
 
     fn slide(&mut self, s: Sl, x: f32) -> Out {
-        let Some(track) = self.tracks.get(&s).copied() else { return Out::Nothing };
+        let Some(track) = self.tracks.get(&s).copied() else {
+            return Out::Nothing;
+        };
         let k = ((x - track.left()) / track.width()).clamp(0.0, 1.0);
         match s {
             Sl::Dim => self.cfg.look.dim = (k * 0.9 * 100.0).round() / 100.0,
@@ -565,10 +599,17 @@ impl Settings {
 
     fn slider_value(&self, s: Sl) -> (f32, String) {
         match s {
-            Sl::Dim => (self.cfg.look.dim / 0.9, format!("{}%", (self.cfg.look.dim * 100.0).round() as u32)),
+            Sl::Dim => (
+                self.cfg.look.dim / 0.9,
+                format!("{}%", (self.cfg.look.dim * 100.0).round() as u32),
+            ),
             Sl::Blur => (
                 self.cfg.look.blur as f32 / 40.0,
-                if self.cfg.look.blur == 0 { "Off".into() } else { self.cfg.look.blur.to_string() },
+                if self.cfg.look.blur == 0 {
+                    "Off".into()
+                } else {
+                    self.cfg.look.blur.to_string()
+                },
             ),
         }
     }
@@ -581,7 +622,9 @@ impl Settings {
         match s {
             Sg::Enter => self.cfg.save.enter_action = ["copy", "save"][i.min(1)].to_string(),
             Sg::ClickFmt => self.cfg.picker.click_format = Self::FORMATS[i.min(2)].to_string(),
-            Sg::RightFmt => self.cfg.picker.right_click_format = Self::FORMATS[i.min(2)].to_string(),
+            Sg::RightFmt => {
+                self.cfg.picker.right_click_format = Self::FORMATS[i.min(2)].to_string()
+            }
             Sg::VideoFps => self.cfg.record.video_fps = Self::VIDEO_FPS[i.min(2)],
             Sg::GifFps => self.cfg.record.gif_fps = Self::GIF_FPS[i.min(2)],
         }
@@ -594,18 +637,35 @@ impl Settings {
             Sg::Enter => usize::from(self.cfg.save.enter_action == "save"),
             Sg::ClickFmt => fmt(&self.cfg.picker.click_format),
             Sg::RightFmt => fmt(&self.cfg.picker.right_click_format),
-            Sg::VideoFps => Self::VIDEO_FPS.iter().position(|f| *f == self.cfg.record.video_fps).unwrap_or(1),
-            Sg::GifFps => Self::GIF_FPS.iter().position(|f| *f == self.cfg.record.gif_fps).unwrap_or(1),
+            Sg::VideoFps => Self::VIDEO_FPS
+                .iter()
+                .position(|f| *f == self.cfg.record.video_fps)
+                .unwrap_or(1),
+            Sg::GifFps => Self::GIF_FPS
+                .iter()
+                .position(|f| *f == self.cfg.record.gif_fps)
+                .unwrap_or(1),
         }
     }
 
     fn step(&mut self, s: St, d: i32) -> Out {
         let c = &mut self.cfg;
         match s {
-            St::HistItems => c.history.max_items = (c.history.max_items as i32 + d * 10).clamp(10, 2000) as usize,
-            St::HistMb => c.history.max_mb = (c.history.max_mb as i64 + d as i64 * 50).clamp(50, 10_000) as u64,
-            St::Picked => c.picker.history_size = (c.picker.history_size as i32 + d * 10).clamp(10, 500) as usize,
-            St::GifLimit => c.record.gif_max_seconds = (c.record.gif_max_seconds as i32 + d * 5).clamp(0, 300) as u32,
+            St::HistItems => {
+                c.history.max_items = (c.history.max_items as i32 + d * 10).clamp(10, 2000) as usize
+            }
+            St::HistMb => {
+                c.history.max_mb =
+                    (c.history.max_mb as i64 + d as i64 * 50).clamp(50, 10_000) as u64
+            }
+            St::Picked => {
+                c.picker.history_size =
+                    (c.picker.history_size as i32 + d * 10).clamp(10, 500) as usize
+            }
+            St::GifLimit => {
+                c.record.gif_max_seconds =
+                    (c.record.gif_max_seconds as i32 + d * 5).clamp(0, 300) as u32
+            }
         }
         Out::Changed { hotkeys: false }
     }
@@ -624,7 +684,9 @@ impl Settings {
 
     /// Dangerous buttons need a second click within a few seconds.
     fn confirm(&mut self, b: Bt) -> bool {
-        let ok = self.armed.is_some_and(|(x, t)| x == b && t.elapsed() < Duration::from_secs(4));
+        let ok = self
+            .armed
+            .is_some_and(|(x, t)| x == b && t.elapsed() < Duration::from_secs(4));
         self.armed = if ok { None } else { Some((b, Instant::now())) };
         ok
     }
@@ -699,7 +761,8 @@ impl Settings {
     pub fn render(&mut self) {
         let t = &self.theme;
         let (bg, text, muted) = (t.bg, t.text, t.muted);
-        self.frame.fill(tiny_skia::Color::from_rgba8(bg[0], bg[1], bg[2], 255));
+        self.frame
+            .fill(tiny_skia::Color::from_rgba8(bg[0], bg[1], bg[2], 255));
         self.hits.clear();
         self.tracks.clear();
         let u = self.ui;
@@ -730,23 +793,42 @@ impl Settings {
             fill(&mut self.frame, r, 0.0, bg);
         }
         let title = self.page.title();
-        self.bold.draw(&mut self.frame, title, left, 26.0 * u, 28.0 * u, text);
+        self.bold
+            .draw(&mut self.frame, title, left, 26.0 * u, 28.0 * u, text);
 
         // Navigation.
         let logo = crate::logo::rgba_at(32);
-        if let Some(lp) = Pixmap::from_vec(logo, tiny_skia::IntSize::from_wh(32, 32).expect("size")) {
+        if let Some(lp) = Pixmap::from_vec(logo, tiny_skia::IntSize::from_wh(32, 32).expect("size"))
+        {
             let s = u;
             self.frame.draw_pixmap(
                 0,
                 0,
                 lp.as_ref(),
-                &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Nearest, ..Default::default() },
+                &tiny_skia::PixmapPaint {
+                    quality: tiny_skia::FilterQuality::Nearest,
+                    ..Default::default()
+                },
                 Transform::from_row(s, 0.0, 0.0, s, 18.0 * u, 22.0 * u),
                 None,
             );
         }
-        self.bold.draw(&mut self.frame, brand::NAME, 60.0 * u, 26.0 * u, 15.0 * u, text);
-        self.font.draw(&mut self.frame, "Settings", 60.0 * u, 45.0 * u, 12.0 * u, muted);
+        self.bold.draw(
+            &mut self.frame,
+            brand::NAME,
+            60.0 * u,
+            26.0 * u,
+            15.0 * u,
+            text,
+        );
+        self.font.draw(
+            &mut self.frame,
+            "Settings",
+            60.0 * u,
+            45.0 * u,
+            12.0 * u,
+            muted,
+        );
         let mut ny = 88.0 * u;
         for p in Page::ALL {
             let r = Rect::from_xywh(8.0 * u, ny, self.nav_w() - 16.0 * u, 36.0 * u).expect("nav");
@@ -756,10 +838,21 @@ impl Settings {
                 fill(&mut self.frame, r, 5.0 * u, self.theme.nav_sel);
             }
             if sel {
-                let pill = Rect::from_xywh(r.left(), r.top() + 10.0 * u, 3.0 * u, 16.0 * u).expect("pill");
-                { let acc = self.accent_rgba(); fill(&mut self.frame, pill, 1.5 * u, acc); }
+                let pill =
+                    Rect::from_xywh(r.left(), r.top() + 10.0 * u, 3.0 * u, 16.0 * u).expect("pill");
+                {
+                    let acc = self.accent_rgba();
+                    fill(&mut self.frame, pill, 1.5 * u, acc);
+                }
             }
-            self.font.draw(&mut self.frame, p.title(), r.left() + 16.0 * u, r.top() + 9.0 * u, 14.0 * u, text);
+            self.font.draw(
+                &mut self.frame,
+                p.title(),
+                r.left() + 16.0 * u,
+                r.top() + 9.0 * u,
+                14.0 * u,
+                text,
+            );
             self.hits.push((r, Ctl::Nav(p)));
             ny += 40.0 * u;
         }
@@ -768,7 +861,11 @@ impl Settings {
         if let Some((msg, at)) = self.note.clone() {
             let age = at.elapsed().as_secs_f32();
             if age < 3.2 {
-                let k = if age > 2.8 { 1.0 - (age - 2.8) / 0.4 } else { 1.0 };
+                let k = if age > 2.8 {
+                    1.0 - (age - 2.8) / 0.4
+                } else {
+                    1.0
+                };
                 let fs = 13.0 * u;
                 let (tw, th) = self.font.measure(&msg, fs);
                 let w = tw + 32.0 * u;
@@ -777,8 +874,26 @@ impl Settings {
                 let a = (255.0 * k) as u8;
                 let c = self.theme.card;
                 fill(&mut self.frame, r, 6.0 * u, [c[0], c[1], c[2], a]);
-                outline(&mut self.frame, r, 6.0 * u, 1.0, [self.theme.stroke[0], self.theme.stroke[1], self.theme.stroke[2], a]);
-                self.font.draw(&mut self.frame, &msg, r.left() + 16.0 * u, r.top() + 9.0 * u, fs, [text[0], text[1], text[2], a]);
+                outline(
+                    &mut self.frame,
+                    r,
+                    6.0 * u,
+                    1.0,
+                    [
+                        self.theme.stroke[0],
+                        self.theme.stroke[1],
+                        self.theme.stroke[2],
+                        a,
+                    ],
+                );
+                self.font.draw(
+                    &mut self.frame,
+                    &msg,
+                    r.left() + 16.0 * u,
+                    r.top() + 9.0 * u,
+                    fs,
+                    [text[0], text[1], text[2], a],
+                );
             } else {
                 self.note = None;
             }
@@ -798,7 +913,8 @@ impl Settings {
         let u = self.ui;
         *y += 14.0 * u;
         let c = self.theme.text;
-        self.bold.draw(&mut self.frame, title, left + 2.0 * u, *y, 14.0 * u, c);
+        self.bold
+            .draw(&mut self.frame, title, left + 2.0 * u, *y, 14.0 * u, c);
         *y += 28.0 * u;
     }
 
@@ -809,7 +925,11 @@ impl Settings {
         let r = Rect::from_xywh(left, *y, right - left, h).expect("card");
         let hov = contains(&r, self.mouse);
         let (card, stroke, text, muted) = (
-            if hov { self.theme.card_hover } else { self.theme.card },
+            if hov {
+                self.theme.card_hover
+            } else {
+                self.theme.card
+            },
             self.theme.stroke,
             self.theme.text,
             self.theme.muted,
@@ -818,12 +938,27 @@ impl Settings {
         outline(&mut self.frame, r, 6.0 * u, 1.0, stroke);
         let tx = left + 20.0 * u;
         if desc.is_empty() {
-            self.font.draw(&mut self.frame, title, tx, r.top() + 16.0 * u, 14.0 * u, text);
+            self.font.draw(
+                &mut self.frame,
+                title,
+                tx,
+                r.top() + 16.0 * u,
+                14.0 * u,
+                text,
+            );
         } else {
-            self.font.draw(&mut self.frame, title, tx, r.top() + 14.0 * u, 14.0 * u, text);
+            self.font.draw(
+                &mut self.frame,
+                title,
+                tx,
+                r.top() + 14.0 * u,
+                14.0 * u,
+                text,
+            );
             let max = (right - left) * 0.55;
             let d = self.ellipsize(desc, 12.0 * u, max);
-            self.font.draw(&mut self.frame, &d, tx, r.top() + 36.0 * u, 12.0 * u, muted);
+            self.font
+                .draw(&mut self.frame, &d, tx, r.top() + 36.0 * u, 12.0 * u, muted);
         }
         *y += h + 4.0 * u;
         r
@@ -877,18 +1012,33 @@ impl Settings {
         let label = if on { "On" } else { "Off" };
         let text = self.theme.text;
         let (lw, _) = self.font.measure(label, 14.0 * u);
-        self.font.draw(&mut self.frame, label, x - lw - 12.0 * u, y + 1.0 * u, 14.0 * u, text);
+        self.font.draw(
+            &mut self.frame,
+            label,
+            x - lw - 12.0 * u,
+            y + 1.0 * u,
+            14.0 * u,
+            text,
+        );
         if on {
-            { let acc = self.accent_rgba(); fill(&mut self.frame, r, h / 2.0, acc); }
+            {
+                let acc = self.accent_rgba();
+                fill(&mut self.frame, r, h / 2.0, acc);
+            }
         } else {
             let m = self.theme.muted;
             outline(&mut self.frame, r, h / 2.0, 1.0 * u, m);
         }
         let knob_r = if on { 6.0 * u } else { 5.0 * u };
         let kx = x + h / 2.0 + pos * (w - h);
-        let kc = if on { [255, 255, 255, 255] } else { self.theme.muted };
+        let kc = if on {
+            [255, 255, 255, 255]
+        } else {
+            self.theme.muted
+        };
         circle(&mut self.frame, kx, y + h / 2.0, knob_r, kc);
-        let hit = Rect::from_xywh(card.left(), card.top(), card.width(), card.height()).expect("hit");
+        let hit =
+            Rect::from_xywh(card.left(), card.top(), card.width(), card.height()).expect("hit");
         self.hits.push((hit, Ctl::Toggle(t)));
     }
 
@@ -900,39 +1050,88 @@ impl Settings {
         let cy = card.top() + card.height() / 2.0;
         let track = Rect::from_xywh(x, cy - 2.0 * u, w, 4.0 * u).expect("track");
         let m = self.theme.stroke;
-        let empty = if self.dark { [255, 255, 255, 60] } else { [0, 0, 0, 70] };
+        let empty = if self.dark {
+            [255, 255, 255, 60]
+        } else {
+            [0, 0, 0, 70]
+        };
         let _ = m;
         fill(&mut self.frame, track, 2.0 * u, empty);
         if let Some(done) = Rect::from_xywh(x, cy - 2.0 * u, (w * v).max(1.0), 4.0 * u) {
-            { let acc = self.accent_rgba(); fill(&mut self.frame, done, 2.0 * u, acc); }
+            {
+                let acc = self.accent_rgba();
+                fill(&mut self.frame, done, 2.0 * u, acc);
+            }
         }
         let kx = x + w * v.clamp(0.0, 1.0);
-        let ring = if self.dark { [69, 69, 69, 255] } else { [255, 255, 255, 255] };
+        let ring = if self.dark {
+            [69, 69, 69, 255]
+        } else {
+            [255, 255, 255, 255]
+        };
         circle(&mut self.frame, kx, cy, 10.0 * u, ring);
-        { let acc = self.accent_rgba(); circle(&mut self.frame, kx, cy, 6.0 * u, acc); }
+        {
+            let acc = self.accent_rgba();
+            circle(&mut self.frame, kx, cy, 6.0 * u, acc);
+        }
         let text = self.theme.text;
         let (lw, _) = self.font.measure(&label, 14.0 * u);
-        self.font.draw(&mut self.frame, &label, x - lw - 16.0 * u, cy - 9.0 * u, 14.0 * u, text);
+        self.font.draw(
+            &mut self.frame,
+            &label,
+            x - lw - 16.0 * u,
+            cy - 9.0 * u,
+            14.0 * u,
+            text,
+        );
         self.tracks.insert(s, track);
-        let hit = Rect::from_xywh(x - 10.0 * u, card.top(), w + 20.0 * u, card.height()).expect("hit");
+        let hit =
+            Rect::from_xywh(x - 10.0 * u, card.top(), w + 20.0 * u, card.height()).expect("hit");
         self.hits.push((hit, Ctl::Slider(s)));
     }
 
     fn button_at(&mut self, x_right: f32, cy: f32, label: &str, b: Bt) -> f32 {
         let u = self.ui;
-        let armed = self.armed.is_some_and(|(x, t)| x == b && t.elapsed() < Duration::from_secs(4));
-        let label = if armed { "Click again to confirm" } else { label };
+        let armed = self
+            .armed
+            .is_some_and(|(x, t)| x == b && t.elapsed() < Duration::from_secs(4));
+        let label = if armed {
+            "Click again to confirm"
+        } else {
+            label
+        };
         let fs = 14.0 * u;
         let (tw, _) = self.font.measure(label, fs);
         let w = tw + 28.0 * u;
         let r = Rect::from_xywh(x_right - w, cy - 16.0 * u, w, 32.0 * u).expect("button");
         let hov = self.hover == Some(Ctl::Btn(b));
-        let bg = if hov { self.theme.control_hover } else { self.theme.control };
+        let bg = if hov {
+            self.theme.control_hover
+        } else {
+            self.theme.control
+        };
         fill(&mut self.frame, r, 4.0 * u, bg);
         let s = self.theme.stroke;
-        outline(&mut self.frame, r, 4.0 * u, 1.0, if self.dark { [70, 70, 70, 255] } else { s });
-        let c = if armed { self.theme.danger } else { self.theme.text };
-        self.font.draw(&mut self.frame, label, r.left() + 14.0 * u, cy - 9.5 * u, fs, c);
+        outline(
+            &mut self.frame,
+            r,
+            4.0 * u,
+            1.0,
+            if self.dark { [70, 70, 70, 255] } else { s },
+        );
+        let c = if armed {
+            self.theme.danger
+        } else {
+            self.theme.text
+        };
+        self.font.draw(
+            &mut self.frame,
+            label,
+            r.left() + 14.0 * u,
+            cy - 9.5 * u,
+            fs,
+            c,
+        );
         self.hits.push((r, Ctl::Btn(b)));
         r.left()
     }
@@ -941,26 +1140,49 @@ impl Settings {
         let u = self.ui;
         let sel = self.segment_selected(s);
         let fs = 14.0 * u;
-        let widths: Vec<f32> = options.iter().map(|o| self.font.measure(o, fs).0 + 28.0 * u).collect();
+        let widths: Vec<f32> = options
+            .iter()
+            .map(|o| self.font.measure(o, fs).0 + 28.0 * u)
+            .collect();
         let total: f32 = widths.iter().sum();
         let mut x = card.right() - 20.0 * u - total;
         let cy = card.top() + card.height() / 2.0;
         let outer = Rect::from_xywh(x, cy - 16.0 * u, total, 32.0 * u).expect("seg");
         let bg = self.theme.control;
         fill(&mut self.frame, outer, 4.0 * u, bg);
-        let st = if self.dark { [70, 70, 70, 255] } else { self.theme.stroke };
+        let st = if self.dark {
+            [70, 70, 70, 255]
+        } else {
+            self.theme.stroke
+        };
         outline(&mut self.frame, outer, 4.0 * u, 1.0, st);
         for (i, (o, w)) in options.iter().zip(widths).enumerate() {
             let r = Rect::from_xywh(x, cy - 16.0 * u, w, 32.0 * u).expect("seg");
             if i == sel {
-                let inner = Rect::from_xywh(r.left() + 2.0 * u, r.top() + 2.0 * u, w - 4.0 * u, 28.0 * u).expect("seg");
-                { let acc = self.accent_rgba(); fill(&mut self.frame, inner, 3.0 * u, acc); }
+                let inner =
+                    Rect::from_xywh(r.left() + 2.0 * u, r.top() + 2.0 * u, w - 4.0 * u, 28.0 * u)
+                        .expect("seg");
+                {
+                    let acc = self.accent_rgba();
+                    fill(&mut self.frame, inner, 3.0 * u, acc);
+                }
             } else if self.hover == Some(Ctl::Seg(s, i)) {
                 let hv = self.theme.control_hover;
                 fill(&mut self.frame, r, 4.0 * u, hv);
             }
-            let c = if i == sel { self.accent().contrast_text() } else { Rgb(self.theme.text[0], self.theme.text[1], self.theme.text[2]) };
-            self.font.draw(&mut self.frame, o, x + 14.0 * u, cy - 9.5 * u, fs, [c.0, c.1, c.2, 255]);
+            let c = if i == sel {
+                self.accent().contrast_text()
+            } else {
+                Rgb(self.theme.text[0], self.theme.text[1], self.theme.text[2])
+            };
+            self.font.draw(
+                &mut self.frame,
+                o,
+                x + 14.0 * u,
+                cy - 9.5 * u,
+                fs,
+                [c.0, c.1, c.2, 255],
+            );
             self.hits.push((r, Ctl::Seg(s, i)));
             x += w;
         }
@@ -970,65 +1192,154 @@ impl Settings {
         let u = self.ui;
         let cy = card.top() + card.height() / 2.0;
         let x_right = card.right() - 20.0 * u;
-        let plus = Rect::from_xywh(x_right - 32.0 * u, cy - 16.0 * u, 32.0 * u, 32.0 * u).expect("plus");
+        let plus =
+            Rect::from_xywh(x_right - 32.0 * u, cy - 16.0 * u, 32.0 * u, 32.0 * u).expect("plus");
         let value = self.step_value(s);
         let fs = 14.0 * u;
         let vw = self.font.measure("2000 colours", fs).0 + 16.0 * u;
-        let minus = Rect::from_xywh(plus.left() - vw - 32.0 * u, cy - 16.0 * u, 32.0 * u, 32.0 * u).expect("minus");
+        let minus = Rect::from_xywh(
+            plus.left() - vw - 32.0 * u,
+            cy - 16.0 * u,
+            32.0 * u,
+            32.0 * u,
+        )
+        .expect("minus");
         for (r, d, sign) in [(minus, -1, "-"), (plus, 1, "+")] {
             let hov = self.hover == Some(Ctl::Step(s, d));
-            let bg = if hov { self.theme.control_hover } else { self.theme.control };
+            let bg = if hov {
+                self.theme.control_hover
+            } else {
+                self.theme.control
+            };
             fill(&mut self.frame, r, 4.0 * u, bg);
-            let st = if self.dark { [70, 70, 70, 255] } else { self.theme.stroke };
+            let st = if self.dark {
+                [70, 70, 70, 255]
+            } else {
+                self.theme.stroke
+            };
             outline(&mut self.frame, r, 4.0 * u, 1.0, st);
             let t = self.theme.text;
             let (sw, _) = self.font.measure(sign, 16.0 * u);
-            self.font.draw(&mut self.frame, sign, r.left() + (r.width() - sw) / 2.0, cy - 11.0 * u, 16.0 * u, t);
+            self.font.draw(
+                &mut self.frame,
+                sign,
+                r.left() + (r.width() - sw) / 2.0,
+                cy - 11.0 * u,
+                16.0 * u,
+                t,
+            );
             self.hits.push((r, Ctl::Step(s, d)));
         }
         let t = self.theme.text;
         let (tw, _) = self.font.measure(&value, fs);
-        self.font.draw(&mut self.frame, &value, minus.right() + (vw - tw) / 2.0, cy - 9.5 * u, fs, t);
+        self.font.draw(
+            &mut self.frame,
+            &value,
+            minus.right() + (vw - tw) / 2.0,
+            cy - 9.5 * u,
+            fs,
+            t,
+        );
     }
 
     fn hotkey_at(&mut self, card: Rect, f: Hk) {
         let u = self.ui;
         let w = 230.0 * u;
         let cy = card.top() + card.height() / 2.0;
-        let r = Rect::from_xywh(card.right() - 20.0 * u - w, cy - 16.0 * u, w, 32.0 * u).expect("hotkey");
+        let r = Rect::from_xywh(card.right() - 20.0 * u - w, cy - 16.0 * u, w, 32.0 * u)
+            .expect("hotkey");
         let waiting = self.capturing == Some(f);
         let hov = self.hover == Some(Ctl::Hotkey(f));
-        let bg = if hov || waiting { self.theme.control_hover } else { self.theme.control };
+        let bg = if hov || waiting {
+            self.theme.control_hover
+        } else {
+            self.theme.control
+        };
         fill(&mut self.frame, r, 4.0 * u, bg);
         if waiting {
-            { let acc = self.accent_rgba(); outline(&mut self.frame, r, 4.0 * u, 2.0 * u, acc); }
+            {
+                let acc = self.accent_rgba();
+                outline(&mut self.frame, r, 4.0 * u, 2.0 * u, acc);
+            }
         } else {
-            let st = if self.dark { [70, 70, 70, 255] } else { self.theme.stroke };
+            let st = if self.dark {
+                [70, 70, 70, 255]
+            } else {
+                self.theme.stroke
+            };
             outline(&mut self.frame, r, 4.0 * u, 1.0, st);
         }
-        let label = if waiting { "Press a key combination...".to_string() } else { pretty_hotkey(self.hotkey_value(f)) };
-        let c = if waiting { self.theme.muted } else { self.theme.text };
-        self.font.draw(&mut self.frame, &label, r.left() + 12.0 * u, cy - 9.5 * u, 14.0 * u, c);
+        let label = if waiting {
+            "Press a key combination...".to_string()
+        } else {
+            pretty_hotkey(self.hotkey_value(f))
+        };
+        let c = if waiting {
+            self.theme.muted
+        } else {
+            self.theme.text
+        };
+        self.font.draw(
+            &mut self.frame,
+            &label,
+            r.left() + 12.0 * u,
+            cy - 9.5 * u,
+            14.0 * u,
+            c,
+        );
         self.hits.push((r, Ctl::Hotkey(f)));
     }
 
     fn note_under(&mut self, left: f32, y: &mut f32, msg: &str, warn: bool) {
         let u = self.ui;
-        let c = if warn { self.theme.danger } else { self.theme.muted };
-        self.font.draw(&mut self.frame, msg, left + 20.0 * u, *y + 2.0 * u, 12.0 * u, c);
+        let c = if warn {
+            self.theme.danger
+        } else {
+            self.theme.muted
+        };
+        self.font.draw(
+            &mut self.frame,
+            msg,
+            left + 20.0 * u,
+            *y + 2.0 * u,
+            12.0 * u,
+            c,
+        );
         *y += 24.0 * u;
     }
 
     // ---------- pages ----------
 
     fn page_general(&mut self, l: f32, r: f32, y: &mut f32) {
-        let os = if cfg!(windows) { "Windows" } else { "your session" };
-        let c = self.card(l, r, y, &format!("Start with {os}"), "Run in the background so the hotkeys always work");
+        let os = if cfg!(windows) {
+            "Windows"
+        } else {
+            "your session"
+        };
+        let c = self.card(
+            l,
+            r,
+            y,
+            &format!("Start with {os}"),
+            "Run in the background so the hotkeys always work",
+        );
         self.toggle_at(c, Tg::Autostart);
-        let c = self.card(l, r, y, "Animations", "Small movements, like the tool highlight sliding");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Animations",
+            "Small movements, like the tool highlight sliding",
+        );
         self.toggle_at(c, Tg::Animations);
         self.section(l, y, "Appearance");
-        let c = self.card(l, r, y, "Accent colour", "Selection outline, highlights and switches");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Accent colour",
+            "Selection outline, highlights and switches",
+        );
         self.accents_at(c);
     }
 
@@ -1042,10 +1353,28 @@ impl Settings {
         for (i, hex) in ACCENTS.iter().enumerate() {
             let c = Rgb::parse(hex).expect("palette");
             if c == cur {
-                circle(&mut self.frame, x + d / 2.0, cy, d / 2.0 + 3.0 * u, self.theme.text);
-                circle(&mut self.frame, x + d / 2.0, cy, d / 2.0 + 1.5 * u, self.theme.card);
+                circle(
+                    &mut self.frame,
+                    x + d / 2.0,
+                    cy,
+                    d / 2.0 + 3.0 * u,
+                    self.theme.text,
+                );
+                circle(
+                    &mut self.frame,
+                    x + d / 2.0,
+                    cy,
+                    d / 2.0 + 1.5 * u,
+                    self.theme.card,
+                );
             }
-            circle(&mut self.frame, x + d / 2.0, cy, d / 2.0, [c.0, c.1, c.2, 255]);
+            circle(
+                &mut self.frame,
+                x + d / 2.0,
+                cy,
+                d / 2.0,
+                [c.0, c.1, c.2, 255],
+            );
             if let Some(hit) = Rect::from_xywh(x - 2.0, cy - d / 2.0 - 2.0, d + 4.0, d + 4.0) {
                 self.hits.push((hit, Ctl::Accent(i)));
             }
@@ -1055,15 +1384,46 @@ impl Settings {
 
     fn page_hotkeys(&mut self, l: f32, r: f32, y: &mut f32) {
         if crate::platform::is_wayland() {
-            let c = self.card(l, r, y, "Wayland", "Hotkeys come from your compositor; see the README for Hyprland binds");
+            let c = self.card(
+                l,
+                r,
+                y,
+                "Wayland",
+                "Hotkeys come from your compositor; see the README for Hyprland binds",
+            );
             let _ = c;
         }
         let items = [
-            (Hk::Capture, "Take a screenshot", "Opens the overlay to select, draw and copy"),
-            (Hk::Pick, "Pick a colour", "Magnifier that copies the colour under the cursor"),
-            (Hk::Full, "Copy the whole screen", "Straight to the clipboard, no overlay"),
-            (Hk::Gif, "Record a GIF", "Select an area, a window (click) or a monitor (right-click)"),
-            (Hk::Video, "Record a video", "Same, as an MP4. Press the hotkey again to stop"),
+            (
+                Hk::Capture,
+                "Take a screenshot",
+                "Opens the overlay to select, draw and copy",
+            ),
+            (
+                Hk::Pick,
+                "Pick a colour",
+                "Magnifier that copies the colour under the cursor",
+            ),
+            (
+                Hk::Full,
+                "Copy the whole screen",
+                "Straight to the clipboard, no overlay",
+            ),
+            (
+                Hk::Quick,
+                "Quick screenshot",
+                "Pick an area, window or monitor and it is copied at once. Off until you set a key",
+            ),
+            (
+                Hk::Gif,
+                "Record a GIF",
+                "Select an area, a window (click) or a monitor (right-click)",
+            ),
+            (
+                Hk::Video,
+                "Record a video",
+                "Same, as an MP4. Press the hotkey again to stop",
+            ),
         ];
         for (f, title, desc) in items {
             let c = self.card(l, r, y, title, desc);
@@ -1072,39 +1432,114 @@ impl Settings {
                 self.note_under(l, y, &n, true);
             }
         }
-        self.note_under(l, y, "Click a box and press the keys. Backspace removes a hotkey, Esc cancels.", false);
+        self.note_under(
+            l,
+            y,
+            "Click a box and press the keys. Backspace removes a hotkey, Esc cancels.",
+            false,
+        );
         if cfg!(windows) && crate::platform::printscreen_taken_by_windows() == Some(true) {
             self.section(l, y, "Windows");
-            let c = self.card(l, r, y, "Print Screen opens the Snipping Tool", "Windows keeps the key for itself until this is turned off");
+            let c = self.card(
+                l,
+                r,
+                y,
+                "Print Screen opens the Snipping Tool",
+                "Windows keeps the key for itself until this is turned off",
+            );
             let cy = c.top() + c.height() / 2.0;
-            self.button_at(c.right() - 20.0 * self.ui, cy, "Turn it off", Bt::FreePrintScreen);
+            self.button_at(
+                c.right() - 20.0 * self.ui,
+                cy,
+                "Turn it off",
+                Bt::FreePrintScreen,
+            );
         }
     }
 
     fn page_screenshot(&mut self, l: f32, r: f32, y: &mut f32) {
-        let c = self.card(l, r, y, "Darken outside", "How dark the area around your selection gets");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Darken outside",
+            "How dark the area around your selection gets",
+        );
         self.slider_at(c, Sl::Dim);
-        let c = self.card(l, r, y, "Blur outside", "Blur the area around your selection");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Blur outside",
+            "Blur the area around your selection",
+        );
         self.slider_at(c, Sl::Blur);
-        let c = self.card(l, r, y, "Darken colour", "Tint laid over the area around your selection");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Darken colour",
+            "Tint laid over the area around your selection",
+        );
         self.dims_at(c);
-        let c = self.card(l, r, y, "Show the size", "Width and height next to the selection");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Show the size",
+            "Width and height next to the selection",
+        );
         self.toggle_at(c, Tg::ShowSize);
-        let c = self.card(l, r, y, "Enter key", "What pressing Enter does with your selection");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Enter key",
+            "What pressing Enter does with your selection",
+        );
         self.segments_at(c, Sg::Enter, &["Copy", "Save"]);
         self.note_under(l, y, "Keys inside the overlay (P, L, A, R...) can be changed in the settings file, see About.", false);
     }
 
     fn page_recording(&mut self, l: f32, r: f32, y: &mut f32) {
-        let c = self.card(l, r, y, "Record sound with videos", "What your computer plays goes into the MP4");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Record sound with videos",
+            "What your computer plays goes into the MP4",
+        );
         self.toggle_at(c, Tg::Audio);
-        let c = self.card(l, r, y, "Video frame rate", "Higher is smoother, files get bigger");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Video frame rate",
+            "Higher is smoother, files get bigger",
+        );
         self.segments_at(c, Sg::VideoFps, &["24", "30", "60"]);
-        let c = self.card(l, r, y, "GIF frame rate", "GIFs grow fast; 15 is plenty for most things");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "GIF frame rate",
+            "GIFs grow fast; 15 is plenty for most things",
+        );
         self.segments_at(c, Sg::GifFps, &["10", "15", "24"]);
-        let c = self.card(l, r, y, "GIF length limit", "GIFs stop by themselves after this long");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "GIF length limit",
+            "GIFs stop by themselves after this long",
+        );
         self.stepper_at(c, St::GifLimit);
-        self.note_under(l, y, "Recordings are saved in your screenshots folder, in Recordings.", false);
+        self.note_under(
+            l,
+            y,
+            "Recordings are saved in your screenshots folder, in Recordings.",
+            false,
+        );
     }
 
     fn dims_at(&mut self, card: Rect) {
@@ -1117,17 +1552,44 @@ impl Settings {
         for (i, hex) in DIMS.iter().enumerate() {
             let c = Rgb::parse(hex).expect("palette");
             if c == cur {
-                circle(&mut self.frame, x + d / 2.0, cy, d / 2.0 + 3.0 * u, self.theme.text);
-                circle(&mut self.frame, x + d / 2.0, cy, d / 2.0 + 1.5 * u, self.theme.card);
+                circle(
+                    &mut self.frame,
+                    x + d / 2.0,
+                    cy,
+                    d / 2.0 + 3.0 * u,
+                    self.theme.text,
+                );
+                circle(
+                    &mut self.frame,
+                    x + d / 2.0,
+                    cy,
+                    d / 2.0 + 1.5 * u,
+                    self.theme.card,
+                );
             }
-            circle(&mut self.frame, x + d / 2.0, cy, d / 2.0, [c.0, c.1, c.2, 255]);
+            circle(
+                &mut self.frame,
+                x + d / 2.0,
+                cy,
+                d / 2.0,
+                [c.0, c.1, c.2, 255],
+            );
             // A faint ring so black and white swatches don't vanish into the card.
             if let Some(p) = PathBuilder::from_circle(x + d / 2.0, cy, d / 2.0) {
                 let mut paint = Paint::default();
                 let m = self.theme.muted;
                 paint.set_color_rgba8(m[0], m[1], m[2], 90);
                 paint.anti_alias = true;
-                self.frame.stroke_path(&p, &paint, &Stroke { width: 1.0, ..Stroke::default() }, Transform::identity(), None);
+                self.frame.stroke_path(
+                    &p,
+                    &paint,
+                    &Stroke {
+                        width: 1.0,
+                        ..Stroke::default()
+                    },
+                    Transform::identity(),
+                    None,
+                );
             }
             if let Some(hit) = Rect::from_xywh(x - 2.0, cy - d / 2.0 - 2.0, d + 4.0, d + 4.0) {
                 self.hits.push((hit, Ctl::DimColor(i)));
@@ -1145,14 +1607,32 @@ impl Settings {
         let cy = c.top() + c.height() / 2.0;
         let x = self.button_at(c.right() - 20.0 * u, cy, "Change...", Bt::ChangeFolder);
         self.button_at(x - 8.0 * u, cy, "Open", Bt::OpenFolder);
-        let c = self.card(l, r, y, "Also save when copying", "Every copied screenshot also lands in the folder");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Also save when copying",
+            "Every copied screenshot also lands in the folder",
+        );
         self.toggle_at(c, Tg::SaveOnCopy);
-        let c = self.card(l, r, y, "Also copy when saving", "Saved screenshots go on the clipboard too");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Also copy when saving",
+            "Saved screenshots go on the clipboard too",
+        );
         self.toggle_at(c, Tg::CopyOnSave);
     }
 
     fn page_history(&mut self, l: f32, r: f32, y: &mut f32) {
-        let c = self.card(l, r, y, "Keep a copy of everything copied", "So a screenshot isn't lost when you copy something else");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Keep a copy of everything copied",
+            "So a screenshot isn't lost when you copy something else",
+        );
         self.toggle_at(c, Tg::HistoryOn);
         let c = self.card(l, r, y, "Keep at most", "Oldest shots are removed first");
         self.stepper_at(c, St::HistItems);
@@ -1166,31 +1646,67 @@ impl Settings {
     }
 
     fn page_picker(&mut self, l: f32, r: f32, y: &mut f32) {
-        let c = self.card(l, r, y, "Click copies", "Format copied when you click a colour");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Click copies",
+            "Format copied when you click a colour",
+        );
         self.segments_at(c, Sg::ClickFmt, &["#hex", "rgb()", "hsl()"]);
-        let c = self.card(l, r, y, "Right-click copies", "A second format, one click away");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Right-click copies",
+            "A second format, one click away",
+        );
         self.segments_at(c, Sg::RightFmt, &["#hex", "rgb()", "hsl()"]);
         let c = self.card(l, r, y, "Uppercase hex", "#FF6F91 instead of #ff6f91");
         self.toggle_at(c, Tg::UpperHex);
         let c = self.card(l, r, y, "Remember", "Picked colours kept between runs");
         self.stepper_at(c, St::Picked);
-        let c = self.card(l, r, y, "Picked colours", "Forget every colour picked so far");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Picked colours",
+            "Forget every colour picked so far",
+        );
         let cy = c.top() + c.height() / 2.0;
         self.button_at(c.right() - 20.0 * self.ui, cy, "Clear", Bt::ClearPicked);
     }
 
     fn page_about(&mut self, l: f32, r: f32, y: &mut f32) {
         let u = self.ui;
-        let c = self.card(l, r, y, &format!("{} {}", brand::NAME, env!("CARGO_PKG_VERSION")), brand::TAGLINE);
+        let c = self.card(
+            l,
+            r,
+            y,
+            &format!("{} {}", brand::NAME, env!("CARGO_PKG_VERSION")),
+            brand::TAGLINE,
+        );
         let _ = c;
         self.section(l, y, "Advanced");
-        let c = self.card(l, r, y, "Settings file", "Every option, including the keys inside the overlay");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Settings file",
+            "Every option, including the keys inside the overlay",
+        );
         let cy = c.top() + c.height() / 2.0;
         self.button_at(c.right() - 20.0 * u, cy, "Open", Bt::OpenFile);
         let c = self.card(l, r, y, "Data folder", "Picked colours, clipboard history");
         let cy = c.top() + c.height() / 2.0;
         self.button_at(c.right() - 20.0 * u, cy, "Open", Bt::OpenData);
-        let c = self.card(l, r, y, "Reset all settings", "Hotkeys, looks and saving go back to the defaults");
+        let c = self.card(
+            l,
+            r,
+            y,
+            "Reset all settings",
+            "Hotkeys, looks and saving go back to the defaults",
+        );
         let cy = c.top() + c.height() / 2.0;
         self.button_at(c.right() - 20.0 * u, cy, "Reset", Bt::ResetAll);
     }
@@ -1207,7 +1723,11 @@ mod tests {
         let s = hotkey_from(&PhysicalKey::Code(KeyCode::KeyS), m).unwrap();
         assert_eq!(s, "Ctrl+Shift+S");
         assert!(s.parse::<global_hotkey::hotkey::HotKey>().is_ok());
-        let p = hotkey_from(&PhysicalKey::Code(KeyCode::PrintScreen), ModifiersState::empty()).unwrap();
+        let p = hotkey_from(
+            &PhysicalKey::Code(KeyCode::PrintScreen),
+            ModifiersState::empty(),
+        )
+        .unwrap();
         assert_eq!(p, "PrintScreen");
         assert!(p.parse::<global_hotkey::hotkey::HotKey>().is_ok());
         assert!(hotkey_from(&PhysicalKey::Code(KeyCode::ShiftLeft), m).is_none());

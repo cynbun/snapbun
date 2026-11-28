@@ -28,6 +28,9 @@ pub struct Hotkeys {
     pub pick_color: String,
     /// Grab the whole screen straight to the clipboard, no editor.
     pub full_to_clipboard: String,
+    /// Optional: select an area, window or monitor and it is copied at once,
+    /// no toolbar step. Empty means off.
+    pub quick_capture: String,
     /// Select an area (click a window, right-click a monitor) and record it as a GIF.
     pub record_gif: String,
     /// The same, as an MP4 video.
@@ -40,6 +43,7 @@ impl Default for Hotkeys {
             capture: "PrintScreen".into(),
             pick_color: "Shift+PrintScreen".into(),
             full_to_clipboard: "Ctrl+PrintScreen".into(),
+            quick_capture: String::new(),
             record_gif: "Alt+Shift+G".into(),
             record_video: "Alt+Shift+R".into(),
         }
@@ -68,6 +72,8 @@ pub struct Keys {
     pub save: String,
     pub save_as: String,
     pub cancel: String,
+    pub record_gif: String,
+    pub record_video: String,
 }
 
 impl Default for Keys {
@@ -92,6 +98,8 @@ impl Default for Keys {
             save: s("Ctrl+S"),
             save_as: s("Ctrl+Shift+S"),
             cancel: s("Escape"),
+            record_gif: s("G"),
+            record_video: s("V"),
         }
     }
 }

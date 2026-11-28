@@ -462,7 +462,9 @@ pub fn prefers_dark() -> bool {
 pub fn dark_title_bar(window: &winit::window::Window, dark: bool) {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+        };
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         if let Ok(h) = window.window_handle()
             && let RawWindowHandle::Win32(w) = h.as_raw()
@@ -480,4 +482,24 @@ pub fn dark_title_bar(window: &winit::window::Window, dark: bool) {
     }
     #[cfg(not(windows))]
     let _ = (window, dark);
+}
+
+/// Keep a window out of screenshots and recordings (Windows 10 2004+). Used
+/// for the recording pill so it never shows up in the video.
+pub fn exclude_from_capture(window: &winit::window::Window) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity;
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
+        if let Ok(h) = window.window_handle()
+            && let RawWindowHandle::Win32(w) = h.as_raw()
+        {
+            unsafe {
+                SetWindowDisplayAffinity(w.hwnd.get() as _, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = window;
 }

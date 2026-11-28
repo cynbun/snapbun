@@ -20,6 +20,12 @@ pub enum Mode {
     Pick,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecKind {
+    Gif,
+    Video,
+}
+
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -41,6 +47,14 @@ pub enum Outcome {
     },
     /// Picker: nudge the OS cursor by this many window pixels.
     MoveCursor(f64, f64),
+    /// Record this area (in screenshot pixels) as a GIF or video.
+    Record {
+        kind: RecKind,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +69,8 @@ enum Btn {
     Save,
     Close,
     Settings,
+    RecGif,
+    RecVideo,
 }
 
 impl Btn {
@@ -69,6 +85,8 @@ impl Btn {
             Btn::Save => Icon::Save,
             Btn::Close => Icon::Close,
             Btn::Settings => Icon::Sliders,
+            Btn::RecGif => Icon::Gif,
+            Btn::RecVideo => Icon::Video,
             Btn::Color => return None,
         })
     }
@@ -147,6 +165,8 @@ struct Keymap {
     save: Option<Binding>,
     save_as: Option<Binding>,
     cancel: Option<Binding>,
+    rec_gif: Option<Binding>,
+    rec_video: Option<Binding>,
 }
 
 impl Keymap {
@@ -178,6 +198,8 @@ impl Keymap {
             save: p(&k.save),
             save_as: p(&k.save_as),
             cancel: p(&k.cancel),
+            rec_gif: p(&k.record_gif),
+            rec_video: p(&k.record_video),
         }
     }
 
@@ -193,6 +215,8 @@ impl Keymap {
             Btn::Save => self.save.as_ref(),
             Btn::Close => self.cancel.as_ref(),
             Btn::Settings => None,
+            Btn::RecGif => self.rec_gif.as_ref(),
+            Btn::RecVideo => self.rec_video.as_ref(),
         };
         b.map(|b| b.label()).unwrap_or_default()
     }
@@ -267,6 +291,9 @@ pub struct Overlay {
     blur_was_on: bool,
     /// Selection glides from this rect when it jumps (click-to-monitor, arrow keys).
     sel_anim: Option<(Rect, Instant)>,
+    /// Set when opened from a record hotkey.
+    record_mode: Option<RecKind>,
+    quick_mode: bool,
     /// Windows under the overlay (topmost first), for click-to-capture.
     windows: Vec<Rect>,
     /// Window under the cursor before anything is selected, and the one last drawn.
@@ -422,6 +449,8 @@ impl Overlay {
             blur_done_at: None,
             blur_was_on: false,
             sel_anim: None,
+            record_mode: None,
+            quick_mode: false,
             windows: vec![],
             hover_win: None,
             hover_win_drawn: None,
@@ -574,7 +603,15 @@ impl Overlay {
         }
         v.push(Btn::Dropper);
         v.push(Btn::Settings);
-        v.extend([Btn::Undo, Btn::Redo, Btn::Copy, Btn::Save, Btn::Close]);
+        v.extend([
+            Btn::Undo,
+            Btn::Redo,
+            Btn::RecGif,
+            Btn::RecVideo,
+            Btn::Copy,
+            Btn::Save,
+            Btn::Close,
+        ]);
         v
     }
 
@@ -1102,6 +1139,8 @@ impl Overlay {
             Btn::Copy => return self.finish(Outcome::Copy),
             Btn::Save => return self.finish(Outcome::Save),
             Btn::Close => return Outcome::Cancel,
+            Btn::RecGif => return self.record_outcome(RecKind::Gif),
+            Btn::RecVideo => return self.record_outcome(RecKind::Video),
             Btn::Settings => {
                 self.settings_open = !self.settings_open;
                 self.panel_open = false;
@@ -1456,6 +1495,35 @@ impl Overlay {
         self.sel = Some(new);
     }
 
+    /// Opened from a record hotkey: recording starts as soon as an area is picked.
+    /// Opened from the quick-screenshot hotkey: copy as soon as an area is picked.
+    pub fn set_quick_mode(&mut self) {
+        self.quick_mode = true;
+    }
+
+    pub fn set_record_mode(&mut self, kind: RecKind) {
+        self.record_mode = Some(kind);
+    }
+
+    /// The selected area in screenshot pixels, for recording.
+    fn record_outcome(&mut self, kind: RecKind) -> Outcome {
+        self.commit_text();
+        let Some(sel) = self.sel else {
+            return Outcome::Continue;
+        };
+        let (s, sy) = (self.scale, self.scale_y);
+        let x = ((sel.left() * s).round().max(0.0) as u32).min(self.shot.width.saturating_sub(1));
+        let y = ((sel.top() * sy).round().max(0.0) as u32).min(self.shot.height.saturating_sub(1));
+        let w = ((sel.width() * s).round() as u32)
+            .min(self.shot.width.saturating_sub(x))
+            .max(2);
+        let h = ((sel.height() * sy).round() as u32)
+            .min(self.shot.height.saturating_sub(y))
+            .max(2);
+        self.remember();
+        Outcome::Record { kind, x, y, w, h }
+    }
+
     pub fn mouse_pos(&self) -> (f32, f32) {
         self.mouse
     }
@@ -1635,6 +1703,12 @@ impl Overlay {
                 self.sel = Some(self.monitor_at(p));
                 self.hover_win = None;
                 self.toolbar_at = Some(Instant::now());
+                if let Some(k) = self.record_mode {
+                    return self.record_outcome(k);
+                }
+                if self.quick_mode {
+                    return self.finish(Outcome::Copy);
+                }
                 if self.tool.is_none() {
                     self.tool = Tool::from_id(&self.store.tool);
                 }
@@ -1678,6 +1752,9 @@ impl Overlay {
 
     pub fn mouse_up(&mut self) -> Outcome {
         let was = self.drag;
+        let picked = matches!(was, Drag::Select { .. });
+        let record_now = picked && self.record_mode.is_some();
+        let quick_now = picked && self.quick_mode;
         self.drag = Drag::None;
         match was {
             Drag::Blur => {
@@ -1709,6 +1786,12 @@ impl Overlay {
             _ => {}
         }
         self.dirty = true;
+        if record_now && let Some(k) = self.record_mode {
+            return self.record_outcome(k);
+        }
+        if quick_now {
+            return self.finish(Outcome::Copy);
+        }
         Outcome::Continue
     }
 
@@ -1865,6 +1948,14 @@ impl Overlay {
             } else {
                 self.finish(Outcome::Copy)
             };
+        }
+        if self.sel.is_some() {
+            if is(&self.keys.rec_gif) {
+                return self.record_outcome(RecKind::Gif);
+            }
+            if is(&self.keys.rec_video) {
+                return self.record_outcome(RecKind::Video);
+            }
         }
         if self.sel.is_some() {
             if is(&self.keys.copy) {
@@ -2490,6 +2581,8 @@ impl Overlay {
                 Btn::Save => "Save".into(),
                 Btn::Close => "Close".into(),
                 Btn::Settings => "Darken and blur".into(),
+                Btn::RecGif => "Record a GIF".into(),
+                Btn::RecVideo => "Record a video".into(),
             };
             let key = self.keys.label_for(b);
             let label = if key.is_empty() {
@@ -2857,11 +2950,21 @@ impl Overlay {
             1.0 - ease((age - 2.6) / 0.5)
         };
         if k > 0.01 {
-            self.center_pill(
-                "Drag to select   \u{00b7}   Click a window   {00b7}   Right-click for this monitor   \u{00b7}   Esc to cancel",
-                40.0 * self.ui,
-                k,
-            );
+            let text = match self.record_mode {
+                Some(RecKind::Gif) => {
+                    "Record a GIF:   drag an area   \u{00b7}   click a window   \u{00b7}   right-click for this monitor   \u{00b7}   Esc to cancel"
+                }
+                Some(RecKind::Video) => {
+                    "Record a video:   drag an area   \u{00b7}   click a window   \u{00b7}   right-click for this monitor   \u{00b7}   Esc to cancel"
+                }
+                None if self.quick_mode => {
+                    "Quick screenshot:   drag an area   \u{00b7}   click a window   \u{00b7}   right-click for this monitor   \u{00b7}   copied right away"
+                }
+                None => {
+                    "Drag to select   \u{00b7}   Click a window   \u{00b7}   Right-click for this monitor   \u{00b7}   Esc to cancel"
+                }
+            };
+            self.center_pill(text, 40.0 * self.ui, k);
         }
     }
 
@@ -3632,5 +3735,39 @@ mod click_tests {
             o.key(&Key::Named(NamedKey::Escape), None),
             Outcome::Cancel
         ));
+    }
+}
+
+#[cfg(test)]
+mod quick_tests {
+    use super::*;
+
+    #[test]
+    fn quick_mode_copies_right_after_selecting() {
+        let shot = Shot {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+            rgba: vec![90; 300 * 200 * 4],
+        };
+        let mut o = Overlay::new(
+            Mode::Capture,
+            Config::default(),
+            Store::default(),
+            shot,
+            300,
+            200,
+            1.0,
+            vec![],
+        );
+        o.set_quick_mode();
+        o.mouse_move((10.0, 10.0));
+        o.mouse_down(false);
+        o.mouse_move((110.0, 60.0));
+        match o.mouse_up() {
+            Outcome::Copy(img) => assert_eq!((img.width, img.height), (100, 50)),
+            _ => panic!("quick mode should copy at once"),
+        }
     }
 }

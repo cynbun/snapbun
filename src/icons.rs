@@ -16,6 +16,8 @@ pub enum Icon {
     Fill,
     Plus,
     Sliders,
+    Gif,
+    Video,
 }
 
 fn st(w: f32) -> Stroke {
@@ -178,6 +180,34 @@ pub fn draw(xf: Transform, pm: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f3
                 pb.line_to(20.0, y);
                 fill.push_circle(knob, y, 2.4);
             }
+        }
+        Icon::Video => {
+            // A small camera: body and lens.
+            pb.move_to(3.0, 7.0);
+            pb.line_to(15.0, 7.0);
+            pb.line_to(15.0, 17.0);
+            pb.line_to(3.0, 17.0);
+            pb.close();
+            pb.move_to(15.0, 10.5);
+            pb.line_to(21.0, 7.5);
+            pb.line_to(21.0, 16.5);
+            pb.line_to(15.0, 13.5);
+        }
+        Icon::Gif => {
+            // A film frame with a play triangle.
+            pb.move_to(4.0, 5.0);
+            pb.line_to(20.0, 5.0);
+            pb.line_to(20.0, 19.0);
+            pb.line_to(4.0, 19.0);
+            pb.close();
+            pb.move_to(4.0, 9.0);
+            pb.line_to(20.0, 9.0);
+            pb.move_to(4.0, 15.0);
+            pb.line_to(20.0, 15.0);
+            fill.move_to(10.5, 10.0);
+            fill.line_to(14.5, 12.0);
+            fill.line_to(10.5, 14.0);
+            fill.close();
         }
         Icon::Plus => {
             pb.move_to(12.0, 6.0);

@@ -16,7 +16,9 @@ pub fn serve(on_command: impl Fn(String) + Send + 'static) {
     let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)) else {
         return;
     };
-    let Ok(addr) = listener.local_addr() else { return };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
     let _ = std::fs::create_dir_all(crate::config::data_dir());
     let _ = std::fs::write(port_file(), addr.port().to_string());
     std::thread::spawn(move || {
@@ -38,8 +40,12 @@ pub fn serve(on_command: impl Fn(String) + Send + 'static) {
 
 /// Hand `cmd` to the running copy. False when there is none (or it didn't answer).
 pub fn send(cmd: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(port_file()) else { return false };
-    let Ok(port) = text.trim().parse::<u16>() else { return false };
+    let Ok(text) = std::fs::read_to_string(port_file()) else {
+        return false;
+    };
+    let Ok(port) = text.trim().parse::<u16>() else {
+        return false;
+    };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
         return false;

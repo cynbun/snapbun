@@ -318,7 +318,10 @@ pub fn ask_folder(start: &Path) -> Result<Option<PathBuf>> {
     {
         let d = start.display().to_string();
         let tries: [(&str, Vec<&str>); 2] = [
-            ("zenity", vec!["--file-selection", "--directory", "--filename", &d]),
+            (
+                "zenity",
+                vec!["--file-selection", "--directory", "--filename", &d],
+            ),
             ("kdialog", vec!["--getexistingdirectory", &d]),
         ];
         for (prog, args) in tries {
@@ -327,6 +330,37 @@ pub fn ask_folder(start: &Path) -> Result<Option<PathBuf>> {
                 return Ok((out.status.success() && !s.is_empty()).then(|| PathBuf::from(s)));
             }
         }
-        bail!("no folder dialog found; install zenity or kdialog, or set save.folder in the settings file")
+        bail!(
+            "no folder dialog found; install zenity or kdialog, or set save.folder in the settings file"
+        )
+    }
+}
+
+/// Show a file in the file manager, selected where possible.
+pub fn reveal(path: &Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(dir) = path.parent() {
+            open_path(dir);
+        }
+    }
+}
+
+impl Clip {
+    /// Put a file on the clipboard (paste it into chat apps, Explorer, ...).
+    pub fn set_file(&mut self, path: &Path) -> Result<()> {
+        match self.inner.as_mut() {
+            Some(c) => c
+                .set()
+                .file_list(&[path])
+                .map_err(|e| anyhow::anyhow!("{e}")),
+            None => bail!("no clipboard"),
+        }
     }
 }

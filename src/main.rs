@@ -47,17 +47,20 @@ Default hotkeys:
   {cap:<20} screenshot
   {pick:<20} colour picker
   {full:<20} whole screen to clipboard
+  {gif:<20} record a GIF (press again to stop)
+  {vid:<20} record a video
 
 In the overlay:
-  drag to select, click to take the whole monitor, drag the edges to resize
+  drag to select, click a window to take it, right-click for the monitor
   P pen  L line  A arrow  R rectangle  E ellipse  M highlighter  T text
   B pixelate  N numbered steps  I eyedropper  C colours  F filled shapes
+  G record a GIF  V record a video
   mouse wheel: size    Shift: straight lines and squares
   arrows: nudge the selection (Shift: 10 px, Ctrl: resize)
   text: Enter for a new line, Esc or Ctrl+Enter to finish
   Enter or Ctrl+C: copy    Ctrl+S: save    Ctrl+Shift+S: save as
   Ctrl+Z / Ctrl+Y: undo / redo    right-click: drop the tool
-  Esc: back out step by step (asks once before throwing away drawings)
+  Esc: drop the tool or close a panel, otherwise close
   middle-click: close right away
   the sliders button sets how dark and blurry the outside is
 
@@ -74,6 +77,8 @@ Everything is configurable in the settings file.
         cap = c.hotkeys.capture,
         pick = c.hotkeys.pick_color,
         full = c.hotkeys.full_to_clipboard,
+        gif = c.hotkeys.record_gif,
+        vid = c.hotkeys.record_video,
     )
 }
 
@@ -103,7 +108,9 @@ fn main() {
             args.get(1).map(String::as_str),
             args.get(2).map(String::as_str),
         ),
-        "__settings-preview" => settings_preview(args.get(1).map(String::as_str).unwrap_or("preview")),
+        "__settings-preview" => {
+            settings_preview(args.get(1).map(String::as_str).unwrap_or("preview"))
+        }
         "__preview" => preview(args.get(1).map(String::as_str).unwrap_or("preview")),
         "-h" | "--help" | "help" => {
             print!("{}", help());
@@ -658,7 +665,12 @@ fn settings_preview(dir: &str) -> i32 {
     for (i, p) in settings::Settings::pages().into_iter().enumerate() {
         s.show_page(p);
         s.render();
-        let rgba: Vec<u8> = s.frame.pixels().iter().flat_map(|p| [p.red(), p.green(), p.blue(), 255]).collect();
+        let rgba: Vec<u8> = s
+            .frame
+            .pixels()
+            .iter()
+            .flat_map(|p| [p.red(), p.green(), p.blue(), 255])
+            .collect();
         let _ = output::write_png(&dir.join(format!("settings-{i}.png")), 900, 640, &rgba);
     }
     println!("wrote settings previews to {}", dir.display());
