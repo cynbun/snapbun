@@ -1032,9 +1032,7 @@ impl Overlay {
         self.store.current = self.color;
         self.store.width = self.width;
         self.store.filled = self.filled;
-        if let Some(t) = self.tool {
-            self.store.tool = t.id().to_string();
-        }
+        self.store.tool = self.tool.map(|t| t.id().to_string()).unwrap_or_default();
     }
 
     pub fn toast(&mut self, text: impl Into<String>, swatch: Option<Rgb>) {
@@ -1069,6 +1067,7 @@ impl Overlay {
                         .map(|(_, r)| r)
                 });
                 self.tool = if self.tool == Some(t) { None } else { Some(t) };
+                self.store.tool = self.tool.map(|t| t.id().to_string()).unwrap_or_default();
                 self.tool_anim = match (from, self.tool) {
                     (Some(r), Some(_)) => Some((r, Instant::now())),
                     _ => None,
@@ -1667,6 +1666,10 @@ impl Overlay {
                     self.sel = Some(m);
                 }
                 self.toolbar_at = Some(Instant::now());
+                // Pick up where you left off: the tool you used last is ready.
+                if self.tool.is_none() {
+                    self.tool = Tool::from_id(&self.store.tool);
+                }
             }
             Drag::Draw => {
                 self.finish_shape();
@@ -3402,4 +3405,41 @@ fn lerp_rect(a: Rect, b: Rect, k: f32) -> Rect {
         l(a.bottom(), b.bottom()),
     )
     .unwrap_or(b)
+}
+
+#[cfg(test)]
+mod tool_memory_tests {
+    use super::*;
+
+    #[test]
+    fn last_tool_is_ready_after_selecting() {
+        let mut store = Store::default();
+        store.tool = "arrow".into();
+        let shot = Shot {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+            rgba: vec![255; 300 * 200 * 4],
+        };
+        let mut o = Overlay::new(
+            Mode::Capture,
+            Config::default(),
+            store,
+            shot,
+            300,
+            200,
+            1.0,
+            vec![],
+        );
+        assert_eq!(o.tool, None);
+        o.mouse_move((10.0, 10.0));
+        o.mouse_down(false);
+        o.mouse_move((200.0, 150.0));
+        o.mouse_up();
+        assert_eq!(o.tool, Some(Tool::Arrow));
+        // Turning the tool off is remembered too.
+        o.press_button(Btn::Tool(Tool::Arrow));
+        assert_eq!(o.store.tool, "");
+    }
 }

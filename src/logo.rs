@@ -1,10 +1,10 @@
-//! The logo: a pixel bunny inside viewfinder corners, drawn by hand on a
-//! 16x16 grid. Everything (window icon, tray icon, PNG/ICO files) is made
-//! from this grid, so editing the art means editing these rows.
+//! The logo: a pixel bunny on a dark rounded badge, drawn by hand. The bunny
+//! is a 16x14 grid; the badge is generated around it. Everything (window icon,
+//! tray icon, PNG/ICO files) comes from here, so editing the art means
+//! editing these rows.
 
-const GRID: [&str; 16] = [
-    "cc............cc",
-    "c...kk....kk...c",
+const BUNNY: [&str; 14] = [
+    "....kk....kk....",
     "...kwwk..kwwk...",
     "...kwpk..kpwk...",
     "...kwpk..kpwk...",
@@ -17,8 +17,7 @@ const GRID: [&str; 16] = [
     ".kwwwwwwwwwwwwk.",
     "..kwwwwwwwwwwk..",
     "...kkwwwwwwkk...",
-    "c....kkkkkk....c",
-    "cc............cc",
+    ".....kkkkkk.....",
 ];
 
 fn color(ch: char) -> [u8; 4] {
@@ -26,51 +25,73 @@ fn color(ch: char) -> [u8; 4] {
         'k' => [42, 34, 51, 255],    // outline, dark plum
         'w' => [255, 246, 248, 255], // fur
         'p' => [255, 143, 171, 255], // ears and cheeks
-        'c' => [255, 111, 145, 255], // viewfinder corners, the accent colour
+        'd' => [58, 40, 64, 255],    // badge
         _ => [0, 0, 0, 0],
     }
 }
 
-pub const SIZE: u32 = 16;
-
-/// The logo scaled up by an integer factor (nearest neighbour, stays crisp).
-pub fn rgba(scale: u32) -> (u32, u32, Vec<u8>) {
-    let s = scale.max(1);
-    let n = SIZE * s;
-    let mut out = vec![0u8; (n * n * 4) as usize];
-    for (y, row) in GRID.iter().enumerate() {
+/// The logo as a character grid: an `n`x`n` badge with cut corners and the
+/// bunny placed at (ox, oy). Two layouts: 20 with breathing room, and a
+/// tight 16 for tiny icons where every pixel counts.
+fn grid(n: usize) -> Vec<Vec<char>> {
+    let (ox, oy, cut) = if n >= 20 { (2, 3, 3) } else { (0, 1, 2) };
+    let mut g = vec![vec!['.'; n]; n];
+    for (y, row) in g.iter_mut().enumerate() {
+        for (x, c) in row.iter_mut().enumerate() {
+            let dx = x.min(n - 1 - x);
+            let dy = y.min(n - 1 - y);
+            if dx + dy >= cut {
+                *c = 'd';
+            }
+        }
+    }
+    for (y, row) in BUNNY.iter().enumerate() {
         for (x, ch) in row.chars().enumerate() {
-            let c = color(ch);
-            for dy in 0..s {
-                for dx in 0..s {
-                    let px = x as u32 * s + dx;
-                    let py = y as u32 * s + dy;
-                    let i = ((py * n + px) * 4) as usize;
-                    out[i..i + 4].copy_from_slice(&c);
+            if ch != '.' {
+                g[oy + y][ox + x] = ch;
+            }
+        }
+    }
+    g
+}
+
+/// Logo at `size` pixels: the 16 layout for icons under 20 px, the 20 layout
+/// otherwise, scaled by a whole number and centred so it stays crisp.
+pub fn rgba_at(size: u32) -> Vec<u8> {
+    // Small icons: whichever layout fills the square best at a whole-number
+    // scale (32 px gets the tight 16 at 2x). Big ones get the roomy 20.
+    let fill = |n: u32| (size / n).max(1) * n;
+    let n: u32 = if size > 48 || fill(20) > fill(16) {
+        20
+    } else {
+        16
+    };
+    let g = grid(n as usize);
+    let scale = (size / n).max(1);
+    let art = n * scale;
+    let off = size.saturating_sub(art) / 2;
+    let mut out = vec![0u8; (size * size * 4) as usize];
+    for (y, row) in g.iter().enumerate() {
+        for (x, ch) in row.iter().enumerate() {
+            let c = color(*ch);
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    let px = off + x as u32 * scale + dx;
+                    let py = off + y as u32 * scale + dy;
+                    if px < size && py < size {
+                        let i = ((py * size + px) * 4) as usize;
+                        out[i..i + 4].copy_from_slice(&c);
+                    }
                 }
             }
         }
     }
-    (n, n, out)
+    out
 }
 
-/// Logo at an arbitrary size with transparent padding so it's centred.
-pub fn rgba_at(size: u32) -> Vec<u8> {
-    let scale = (size / SIZE).max(1);
-    let (n, _, art) = rgba(scale);
-    if n == size {
-        return art;
-    }
-    let mut out = vec![0u8; (size * size * 4) as usize];
-    let off = (size.saturating_sub(n)) / 2;
-    for y in 0..n.min(size) {
-        for x in 0..n.min(size) {
-            let s = ((y * n + x) * 4) as usize;
-            let d = (((y + off) * size + x + off) * 4) as usize;
-            out[d..d + 4].copy_from_slice(&art[s..s + 4]);
-        }
-    }
-    out
+/// Square logo for window and tray icons.
+pub fn rgba(size: u32) -> (u32, u32, Vec<u8>) {
+    (size, size, rgba_at(size))
 }
 
 /// .ico with PNG-compressed entries (Windows Vista and later read these).
@@ -114,10 +135,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn grid_is_square() {
-        for row in GRID {
-            assert_eq!(row.chars().count(), SIZE as usize, "{row}");
+    fn bunny_rows_line_up() {
+        for row in BUNNY {
+            assert_eq!(row.chars().count(), 16, "{row}");
         }
+        assert_eq!(grid(16)[15][8], 'd');
+        assert_eq!(grid(20)[0][0], '.');
     }
 
     #[test]

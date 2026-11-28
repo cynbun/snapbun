@@ -136,7 +136,7 @@ The name lives in `src/brand.rs`: display name, command name, folder names and f
 3. Change the `#define` lines at the top of `installer/windows/snapbun.iss`.
 4. Change `BIN`/`NAME` in `installer/linux/install.sh`.
 
-The logo is a 16×16 grid of characters at the top of `src/logo.rs`. Edit the rows, then run `snapbun __assets assets` to regenerate the PNG and ICO files.
+The logo is the bunny grid at the top of `src/logo.rs` (the dark badge is drawn around it). Edit the rows, then run `snapbun __assets assets` to regenerate the PNG and ICO files.
 
 ## License
 

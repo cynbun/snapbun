@@ -28,7 +28,7 @@ impl Default for Store {
             saved: vec![],
             recent: vec![],
             current: Rgb(229, 57, 53),
-            tool: "pen".into(),
+            tool: String::new(),
             width: 4.0,
             filled: false,
         }

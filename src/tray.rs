@@ -49,7 +49,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &item("quit", format!("Quit {}", brand::NAME)),
         ])?;
-        let (w, h, rgba) = crate::logo::rgba(2);
+        let (w, h, rgba) = crate::logo::rgba(32);
         let icon = tray_icon::Icon::from_rgba(rgba, w, h)?;
         let tip = match key(Job::Capture) {
             Some(k) => format!("{}: {k} for a screenshot, click for one now", brand::NAME),

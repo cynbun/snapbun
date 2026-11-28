@@ -242,7 +242,7 @@ impl App {
         job: Job,
         shot: capture::Shot,
     ) -> anyhow::Result<Active> {
-        let (icon_w, icon_h, icon_rgba) = crate::logo::rgba(2);
+        let (icon_w, icon_h, icon_rgba) = crate::logo::rgba(32);
         let mut attrs = WindowAttributes::default()
             .with_title(brand::NAME)
             .with_decorations(false)
