@@ -1687,8 +1687,18 @@ impl Overlay {
             self.loupe_zoom = z.clamp(4.0, 30.0) as u32;
         } else {
             self.width = (self.width + lines.signum()).clamp(1.0, 40.0);
-            if let Some(Shape::Text { size, .. }) = &mut self.current {
-                *size = shapes::text_size(self.width) * self.ui;
+            // Scrolling mid-shape (or mid-text) resizes what you're making, live.
+            let w = self.width * self.ui;
+            match &mut self.current {
+                Some(Shape::Text { size, .. }) => *size = shapes::text_size(self.width) * self.ui,
+                Some(Shape::Pen { width, .. })
+                | Some(Shape::Marker { width, .. })
+                | Some(Shape::Line { width, .. })
+                | Some(Shape::Arrow { width, .. })
+                | Some(Shape::Rect { width, .. })
+                | Some(Shape::Ellipse { width, .. }) => *width = w,
+                Some(Shape::Pixelate { block, .. }) => *block = (6.0 + w * 1.5) as u32,
+                _ => {}
             }
             self.size_hint_at = Some(Instant::now());
         }
@@ -3441,5 +3451,45 @@ mod tool_memory_tests {
         // Turning the tool off is remembered too.
         o.press_button(Btn::Tool(Tool::Arrow));
         assert_eq!(o.store.tool, "");
+    }
+}
+
+#[cfg(test)]
+mod live_size_tests {
+    use super::*;
+
+    #[test]
+    fn scrolling_mid_shape_resizes_it() {
+        let shot = Shot {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+            rgba: vec![255; 300 * 200 * 4],
+        };
+        let mut o = Overlay::new(
+            Mode::Capture,
+            Config::default(),
+            Store::default(),
+            shot,
+            300,
+            200,
+            1.0,
+            vec![],
+        );
+        o.mouse_down(false);
+        o.mouse_up(); // whole screen
+        o.key(&Key::Character("r".into()), Some("r"));
+        o.mouse_move((20.0, 20.0));
+        o.mouse_down(false);
+        o.mouse_move((80.0, 60.0));
+        let before = o.width;
+        o.scroll(1.0);
+        o.scroll(1.0);
+        match &o.current {
+            Some(Shape::Rect { width, .. }) => assert_eq!(*width, before + 2.0),
+            _ => panic!("expected a rectangle in progress"),
+        }
+        o.mouse_up();
     }
 }
