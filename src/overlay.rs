@@ -603,21 +603,27 @@ impl Overlay {
         }
         v.push(Btn::Dropper);
         v.push(Btn::Settings);
-        v.extend([
-            Btn::Undo,
-            Btn::Redo,
-            Btn::RecGif,
-            Btn::RecVideo,
-            Btn::Copy,
-            Btn::Save,
-            Btn::Close,
-        ]);
+        v.extend([Btn::Undo, Btn::Redo, Btn::Copy, Btn::Save, Btn::Close]);
         v
     }
 
-    /// Toolbar rect and its buttons. Sits under the selection, or above it,
-    /// or inside it when the selection fills the screen.
+    /// Main toolbar rect plus every button (main bar and the small record bar).
+    /// The main bar sits under the selection's right edge; the record bar sits
+    /// above its top-right corner. Both stay on the selection's monitor: when
+    /// there is no room outside the selection (a full-screen capture), they
+    /// move inside it instead of off the screen.
     fn toolbar(&self) -> Option<(Rect, Vec<(Btn, Rect)>)> {
+        let (bar, rec, out) = self.bars()?;
+        let _ = rec;
+        Some((bar, out))
+    }
+
+    /// The small record bar (GIF / video) above the selection.
+    fn recbar_rect(&self) -> Option<Rect> {
+        self.bars().map(|(_, r, _)| r)
+    }
+
+    fn bars(&self) -> Option<(Rect, Rect, Vec<(Btn, Rect)>)> {
         let sel = self.sel?;
         if matches!(self.drag, Drag::Select { .. }) || self.mode == Mode::Pick {
             return None;
@@ -627,23 +633,35 @@ impl Overlay {
         let gap = 2.0 * u;
         let pad = 5.0 * u;
         let sep = 9.0 * u;
-        let btns = self.buttons();
-        let seps = 2.0; // after tools, after colour group
-        let w = btns.len() as f32 * bs + (btns.len() - 1) as f32 * gap + pad * 2.0 + seps * sep;
-        let h = bs + pad * 2.0;
-        let (fw, fh) = (self.full_w as f32, self.full_h as f32);
         let margin = 8.0 * u;
-        let mut x = (sel.right() - w)
-            .max(sel.left())
-            .clamp(margin, (fw - w - margin).max(margin));
-        let mut y = sel.bottom() + margin;
-        if y + h > fh - margin {
-            y = sel.top() - h - margin;
-            if y < margin {
-                y = sel.bottom() - h - margin;
-                x = x.min(sel.right() - w - margin).max(margin);
-            }
-        }
+        let h = bs + pad * 2.0;
+        // The monitor the selection is on; bars never leave it.
+        let mon = self.monitor_at((
+            sel.left() + sel.width() / 2.0,
+            sel.top() + sel.height() / 2.0,
+        ));
+        let fit_x = |want: f32, w: f32| {
+            want.clamp(
+                mon.left() + margin,
+                (mon.right() - w - margin).max(mon.left() + margin),
+            )
+        };
+
+        // Main bar: below, else above, else inside the bottom edge.
+        let btns = self.buttons();
+        let seps = 2.0; // after the tools, after the colour group
+        let w = btns.len() as f32 * bs + (btns.len() - 1) as f32 * gap + pad * 2.0 + seps * sep;
+        let x = fit_x(sel.right() - w, w);
+        let y = if sel.bottom() + margin + h <= mon.bottom() - margin {
+            sel.bottom() + margin
+        } else if sel.top() - margin - h >= mon.top() + margin {
+            sel.top() - margin - h
+        } else {
+            (sel.bottom() - h - margin).clamp(
+                mon.top() + margin,
+                (mon.bottom() - h - margin).max(mon.top() + margin),
+            )
+        };
         let bar = Rect::from_xywh(x, y, w, h)?;
         let mut out = Vec::new();
         let mut cx = x + pad;
@@ -654,7 +672,30 @@ impl Overlay {
             out.push((b, Rect::from_xywh(cx, y + pad, bs, bs)?));
             cx += bs + gap;
         }
-        Some((bar, out))
+
+        // Record bar: above the top-right corner, else inside it.
+        let rw = 2.0 * bs + gap + pad * 2.0;
+        let rx = fit_x(sel.right() - rw, rw);
+        let mut ry = if sel.top() - margin - h >= mon.top() + margin {
+            sel.top() - margin - h
+        } else {
+            (sel.top() + margin).min(mon.bottom() - h - margin)
+        };
+        // Never on top of the main bar (tiny selections, or both inside).
+        if ry < bar.bottom() && ry + h > bar.top() && rx < bar.right() && rx + rw > bar.left() {
+            ry = if bar.top() - h - gap >= mon.top() {
+                bar.top() - h - gap
+            } else {
+                bar.bottom() + gap
+            };
+        }
+        let rec = Rect::from_xywh(rx, ry, rw, h)?;
+        out.push((Btn::RecGif, Rect::from_xywh(rx + pad, ry + pad, bs, bs)?));
+        out.push((
+            Btn::RecVideo,
+            Rect::from_xywh(rx + pad + bs + gap, ry + pad, bs, bs)?,
+        ));
+        Some((bar, rec, out))
     }
 
     fn panel(&self) -> Option<PanelLayout> {
@@ -1443,6 +1484,7 @@ impl Overlay {
             || self
                 .toolbar()
                 .is_some_and(|(bar, _)| rect_contains(&bar, p))
+            || self.recbar_rect().is_some_and(|r| rect_contains(&r, p))
         {
             return if self.hover.is_some() {
                 C::Pointer
@@ -1679,7 +1721,7 @@ impl Overlay {
             return Outcome::Continue;
         }
         if let Some((bar, btns)) = self.toolbar()
-            && rect_contains(&bar, p)
+            && (rect_contains(&bar, p) || self.recbar_rect().is_some_and(|r| rect_contains(&r, p)))
         {
             if right {
                 return Outcome::Continue;
@@ -2066,6 +2108,10 @@ impl Overlay {
         }
         if let Some((bar, _)) = self.toolbar() {
             v.extend(inflate(bar, 160.0 * u, 60.0 * u, 160.0 * u, 60.0 * u));
+        }
+        if let Some(r) = self.recbar_rect() {
+            // Room for its tooltip below it as well.
+            v.extend(inflate(r, 160.0 * u, 60.0 * u, 160.0 * u, 60.0 * u));
         }
         if let Some(sp) = self.settings_panel() {
             v.extend(inflate(sp.rect, 4.0 * u, 12.0 * u, 4.0 * u, 12.0 * u));
@@ -2511,6 +2557,15 @@ impl Overlay {
             9.0 * u,
             with_alpha(UI_BG, appear),
         );
+        if let Some(rb) = self.recbar_rect() {
+            fill_rrect(
+                self.xf,
+                &mut self.frame,
+                rb,
+                9.0 * u,
+                with_alpha(UI_BG, appear),
+            );
+        }
         let acc = self.accent;
         for (b, r) in &btns {
             let active = match b {
@@ -2642,9 +2697,16 @@ impl Overlay {
             let h = th + pad * 1.2;
             let x = (r.left() + r.width() / 2.0 - w / 2.0)
                 .clamp(2.0, (self.full_w as f32 - w - 2.0).max(2.0));
-            let mut y = bar.top() - h - 6.0 * u;
-            if y < 2.0 {
-                y = bar.bottom() + 6.0 * u;
+            // Record-bar buttons get their tooltip below that bar; the main bar's
+            // go above it (or below when there is no room).
+            let own = if matches!(b, Btn::RecGif | Btn::RecVideo) {
+                self.recbar_rect().unwrap_or(bar)
+            } else {
+                bar
+            };
+            let mut y = own.top() - h - 6.0 * u;
+            if y < 2.0 || own != bar {
+                y = own.bottom() + 6.0 * u;
             }
             if let Some(rr) = Rect::from_xywh(x, y, w, h) {
                 fill_rrect(self.xf, &mut self.frame, rr, 5.0 * u, with_alpha(UI_BG, tk));
@@ -3809,5 +3871,77 @@ mod quick_tests {
             Outcome::Copy(img) => assert_eq!((img.width, img.height), (100, 50)),
             _ => panic!("quick mode should copy at once"),
         }
+    }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+
+    fn on_screen(r: Rect, w: f32, h: f32) -> bool {
+        r.left() >= 0.0 && r.top() >= 0.0 && r.right() <= w && r.bottom() <= h
+    }
+
+    #[test]
+    fn bars_stay_on_screen_for_a_full_screen_selection() {
+        for (w, h) in [(1920u32, 1080u32), (1366, 768), (800, 600)] {
+            let shot = Shot {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+                rgba: vec![50; (w * h * 4) as usize],
+            };
+            let mut o = Overlay::new(
+                Mode::Capture,
+                Config::default(),
+                Store::default(),
+                shot,
+                w,
+                h,
+                1.0,
+                vec![],
+            );
+            o.mouse_down(true); // right-click: whole monitor
+            let (bar, btns) = o.toolbar().unwrap();
+            let rec = o.recbar_rect().unwrap();
+            let (fw, fh) = (w as f32, h as f32);
+            assert!(on_screen(bar, fw, fh), "{w}x{h}: main bar {bar:?}");
+            assert!(on_screen(rec, fw, fh), "{w}x{h}: record bar {rec:?}");
+            for (_, r) in btns {
+                assert!(on_screen(r, fw, fh), "{w}x{h}: button {r:?}");
+            }
+            // Record bar is in the top-right, main bar at the bottom.
+            assert!(rec.top() < fh / 2.0 && rec.right() > fw / 2.0);
+            assert!(bar.top() > fh / 2.0);
+        }
+    }
+
+    #[test]
+    fn record_bar_sits_above_a_small_selection() {
+        let shot = Shot {
+            x: 0,
+            y: 0,
+            width: 1000,
+            height: 800,
+            rgba: vec![50; 1000 * 800 * 4],
+        };
+        let mut o = Overlay::new(
+            Mode::Capture,
+            Config::default(),
+            Store::default(),
+            shot,
+            1000,
+            800,
+            1.0,
+            vec![],
+        );
+        o.mouse_move((300.0, 300.0));
+        o.mouse_down(false);
+        o.mouse_move((700.0, 500.0));
+        o.mouse_up();
+        let rec = o.recbar_rect().unwrap();
+        assert!(rec.bottom() <= 300.0, "above the selection: {rec:?}");
+        assert!((rec.right() - 700.0).abs() < 1.0, "right-aligned: {rec:?}");
     }
 }
