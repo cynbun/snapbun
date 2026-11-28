@@ -5,6 +5,11 @@
 #define AppName "Snapbun"
 #define AppExe "snapbun.exe"
 #define AppPublisher "cynbun"
+; Folder with the built exes. Pass /DBinDir=... to package a build from
+; another target dir.
+#ifndef BinDir
+  #define BinDir "..\..\target\release"
+#endif
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
@@ -20,6 +25,8 @@ PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+; Always show the install folder page, also on upgrades.
+DisableDirPage=no
 OutputDir=..\..\dist
 OutputBaseFilename=snapbun-{#AppVersion}-setup
 SetupIconFile=..\..\assets\icon.ico
@@ -38,9 +45,9 @@ Name: "desktopicon"; Description: "Desktop shortcut"; GroupDescription: "Options
 Name: "addtopath"; Description: "Add {#AppName} to PATH, so ""snapbun"" works in a terminal"; GroupDescription: "Options:"; Flags: unchecked
 
 [Files]
-Source: "..\..\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 ; Console companion: typing "snapbun" in a terminal runs this first.
-Source: "..\..\target\release\snapbun-cli.exe"; DestDir: "{app}"; DestName: "snapbun.com"; Flags: ignoreversion
+Source: "{#BinDir}\snapbun-cli.exe"; DestDir: "{app}"; DestName: "snapbun.com"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -56,6 +63,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Control Panel\Keyboard"; ValueType: dword; ValueName: "PrintScreenKeyForSnippingEnabled"; ValueData: 0; Tasks: freeprintscreen
 
 [Run]
+; Store the screenshot folder from the wizard in the settings. Runs on every
+; install, whether or not the app is started at the end.
+Filename: "{app}\{#AppExe}"; Parameters: "__set-save-folder ""{code:SaveFolderArg}"""; Flags: runhidden waituntilterminated; Check: SaveFolderNeedsWriting; StatusMsg: "Saving the screenshot folder..."
 Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -65,7 +75,52 @@ Filename: "{cmd}"; Parameters: "/C taskkill /IM {#AppExe} /F"; Flags: runhidden;
 Type: dirifempty; Name: "{app}"
 
 [Code]
-const EnvKey = 'Environment';
+const
+  EnvKey = 'Environment';
+  // Inno has no constant for the Pictures folder, so ask the shell.
+  CSIDL_MYPICTURES = $0027;
+
+var
+  SaveFolderPage: TInputDirWizardPage;
+  PreviousSaveFolder: string;
+
+procedure InitializeWizard;
+begin
+  SaveFolderPage := CreateInputDirPage(wpSelectDir,
+    'Where should screenshots be saved?',
+    'Pick the folder for saved screenshots.',
+    'Screenshots are saved here. Recordings go in a Recordings folder inside it.' + #13#10#13#10 +
+    'You can change this later in {#AppName}''s settings.',
+    False, '');
+  SaveFolderPage.Add('');
+  PreviousSaveFolder := GetPreviousData('SaveFolder', '');
+  if PreviousSaveFolder <> '' then
+    SaveFolderPage.Values[0] := PreviousSaveFolder
+  else
+    SaveFolderPage.Values[0] := AddBackslash(GetShellFolderByCSIDL(CSIDL_MYPICTURES, False)) + 'Screenshots';
+end;
+
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  SetPreviousData(PreviousDataKey, 'SaveFolder', SaveFolderPage.Values[0]);
+end;
+
+// On an upgrade where the folder wasn't changed on this page, leave the
+// settings alone: the user may have picked another folder in the app since.
+function SaveFolderNeedsWriting: Boolean;
+begin
+  Result := (PreviousSaveFolder = '') or
+    (CompareText(PreviousSaveFolder, SaveFolderPage.Values[0]) <> 0);
+end;
+
+// A trailing backslash before the closing quote would escape it, so drop it
+// ("C:\" becomes "C:\.").
+function SaveFolderArg(Param: string): string;
+begin
+  Result := SaveFolderPage.Values[0];
+  if (Result <> '') and (Copy(Result, Length(Result), 1) = '\') then
+    Result := Result + '.';
+end;
 
 function PathHas(Dir: string): Boolean;
 var
