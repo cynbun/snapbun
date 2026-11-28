@@ -265,9 +265,13 @@ pub struct Overlay {
     blurred: Option<Pixmap>,
     blur_done_at: Option<Instant>,
     blur_was_on: bool,
-    discard_armed: Option<Instant>,
     /// Selection glides from this rect when it jumps (click-to-monitor, arrow keys).
     sel_anim: Option<(Rect, Instant)>,
+    /// Windows under the overlay (topmost first), for click-to-capture.
+    windows: Vec<Rect>,
+    /// Window under the cursor before anything is selected, and the one last drawn.
+    hover_win: Option<Rect>,
+    hover_win_drawn: Option<Rect>,
     /// Toolbar highlight slides from this button rect to the new tool.
     tool_anim: Option<(Rect, Instant)>,
     /// The sliders changed a setting that should be written back.
@@ -283,7 +287,7 @@ fn rect_contains(r: &Rect, p: (f32, f32)) -> bool {
     p.0 >= r.left() && p.0 < r.right() && p.1 >= r.top() && p.1 < r.bottom()
 }
 
-fn rrect(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
+pub(crate) fn rrect(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
     let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
     let (l, t, rt, b) = (r.left(), r.top(), r.right(), r.bottom());
     let k = 0.4477 * rad; // close enough to a circle for small radii
@@ -417,8 +421,10 @@ impl Overlay {
             blurred: None,
             blur_done_at: None,
             blur_was_on: false,
-            discard_armed: None,
             sel_anim: None,
+            windows: vec![],
+            hover_win: None,
+            hover_win_drawn: None,
             tool_anim: None,
             cfg_changed: false,
             cfg,
@@ -489,6 +495,14 @@ impl Overlay {
         self.ui = ui.max(1.0);
         self.full_dirty = true;
         self.dirty = true;
+    }
+
+    pub fn set_windows(&mut self, w: Vec<Rect>) {
+        self.windows = w.into_iter().filter_map(|r| self.clamp_sel(r)).collect();
+    }
+
+    fn window_at(&self, p: (f32, f32)) -> Option<Rect> {
+        self.windows.iter().find(|r| rect_contains(r, p)).copied()
     }
 
     pub fn set_monitors(&mut self, m: Vec<Rect>) {
@@ -763,6 +777,8 @@ impl Overlay {
 
     fn set_color(&mut self, c: Rgb, from_wheel: bool) {
         self.color = c;
+        // Remembered right away, so it survives a cancel or a restart.
+        self.store.current = c;
         if !from_wheel {
             self.hsv = c.to_hsv();
         }
@@ -1453,6 +1469,13 @@ impl Overlay {
         if self.closing.is_some() {
             return Outcome::Continue;
         }
+        if self.mode == Mode::Capture && self.sel.is_none() && self.drag == Drag::None {
+            let w = self.window_at(p);
+            if w != self.hover_win {
+                self.hover_win = w;
+                self.dirty = true;
+            }
+        }
         match self.drag {
             Drag::Select { from } => {
                 self.sel = Rect::from_ltrb(
@@ -1605,15 +1628,18 @@ impl Overlay {
             return Outcome::Continue;
         }
         if right {
-            // Right click drops the current tool, or cancels when there's nothing to drop.
+            // Right click: with nothing selected it takes the monitor under the
+            // cursor; otherwise it drops the current tool.
             self.commit_text();
-            if self.tool.is_some() {
+            if self.sel.is_none() {
+                self.sel = Some(self.monitor_at(p));
+                self.hover_win = None;
+                self.toolbar_at = Some(Instant::now());
+                if self.tool.is_none() {
+                    self.tool = Tool::from_id(&self.store.tool);
+                }
+            } else if self.tool.is_some() {
                 self.tool = None;
-            } else if self.sel.is_some() && self.shapes.is_empty() {
-                self.sel = None;
-                self.toolbar_at = None;
-            } else if self.sel.is_none() {
-                return Outcome::Cancel;
             }
             self.dirty = true;
             return Outcome::Continue;
@@ -1645,6 +1671,7 @@ impl Overlay {
         }
         self.commit_text();
         self.drag = Drag::Select { from: p };
+        self.hover_win = None;
         self.dirty = true;
         Outcome::Continue
     }
@@ -1661,9 +1688,13 @@ impl Overlay {
                 let tiny = self.sel.is_none_or(|r| r.width() < 4.0 && r.height() < 4.0)
                     || ((self.mouse.0 - from.0).abs() < 4.0 && (self.mouse.1 - from.1).abs() < 4.0);
                 if tiny {
-                    // A click selects the whole monitor under the cursor.
-                    let m = self.monitor_at(self.mouse);
+                    // A click takes the window under the cursor, or the monitor
+                    // when there is no window there.
+                    let m = self
+                        .window_at(self.mouse)
+                        .unwrap_or_else(|| self.monitor_at(self.mouse));
                     self.sel = Some(m);
+                    self.hover_win = None;
                 }
                 self.toolbar_at = Some(Instant::now());
                 // Pick up where you left off: the tool you used last is ready.
@@ -1700,7 +1731,13 @@ impl Overlay {
                 Some(Shape::Pixelate { block, .. }) => *block = (6.0 + w * 1.5) as u32,
                 _ => {}
             }
-            self.size_hint_at = Some(Instant::now());
+            // The size preview only helps when nothing is being made; otherwise
+            // the shape or text itself already shows the new size.
+            if self.current.is_none() {
+                self.size_hint_at = Some(Instant::now());
+            } else {
+                self.size_hint_at = None;
+            }
         }
         self.dirty = true;
         Outcome::Continue
@@ -1817,15 +1854,7 @@ impl Overlay {
             } else if self.tool.is_some() && self.sel.is_some() {
                 self.tool = None;
             } else {
-                // Don't throw away drawings on one stray Esc.
-                let armed = self
-                    .discard_armed
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(2500));
-                if self.shapes.is_empty() || armed {
-                    return Outcome::Cancel;
-                }
-                self.discard_armed = Some(Instant::now());
-                self.toast("Press Esc again to throw away this screenshot", None);
+                return Outcome::Cancel;
             }
             self.dirty = true;
             return Outcome::Continue;
@@ -1934,6 +1963,15 @@ impl Overlay {
         }
         if let Some(s) = self.shown_sel() {
             v.extend(inflate(s, 12.0 * u, 48.0 * u, 12.0 * u, 12.0 * u));
+        }
+        // The hovered window only needs repainting when it changes.
+        if self.hover_win != self.hover_win_drawn {
+            v.extend(self.hover_win.and_then(|r| inflate(r, 4.0, 4.0, 4.0, 4.0)));
+            v.extend(
+                self.hover_win_drawn
+                    .and_then(|r| inflate(r, 4.0, 4.0, 4.0, 4.0)),
+            );
+            self.hover_win_drawn = self.hover_win;
         }
         if let Some((bar, _)) = self.toolbar() {
             v.extend(inflate(bar, 160.0 * u, 60.0 * u, 160.0 * u, 60.0 * u));
@@ -2157,8 +2195,15 @@ impl Overlay {
     fn draw_dim(&mut self, k: f32) {
         let a = (self.cfg.look.dim.clamp(0.0, 0.95) * k * 255.0) as u8;
         let (fw, fh) = (self.full_w as f32, self.full_h as f32);
-        let c = [0, 0, 0, a];
-        match self.shown_sel() {
+        let tint = Rgb::parse(&self.cfg.look.dim_color).unwrap_or(Rgb::BLACK);
+        let c = [tint.0, tint.1, tint.2, a];
+        // Before anything is selected, the window under the cursor shows through.
+        let hole = self.shown_sel().or(if self.drag == Drag::None {
+            self.hover_win
+        } else {
+            None
+        });
+        match hole {
             None => {
                 if let Some(r) = Rect::from_xywh(0.0, 0.0, fw, fh) {
                     fill_rect(self.xf, &mut self.frame, r, c);
@@ -2181,6 +2226,32 @@ impl Overlay {
     }
 
     fn draw_selection(&mut self, k: f32) {
+        if self.sel.is_none()
+            && self.drag == Drag::None
+            && let Some(w) = self.hover_win
+        {
+            let acc = rgba(self.accent, k);
+            let mut paint = Paint::default();
+            paint.set_color_rgba8(acc[0], acc[1], acc[2], acc[3]);
+            let inner = Rect::from_ltrb(
+                w.left() + 1.0,
+                w.top() + 1.0,
+                w.right() - 1.0,
+                w.bottom() - 1.0,
+            )
+            .unwrap_or(w);
+            let p = PathBuilder::from_rect(inner);
+            self.frame.stroke_path(
+                &p,
+                &paint,
+                &Stroke {
+                    width: 2.0 * self.ui,
+                    ..Stroke::default()
+                },
+                self.xf,
+                None,
+            );
+        }
         let Some(s) = self.shown_sel() else { return };
         let u = self.ui;
         let acc = rgba(self.accent, k);
@@ -2787,7 +2858,7 @@ impl Overlay {
         };
         if k > 0.01 {
             self.center_pill(
-                "Drag to select   \u{00b7}   Click for this monitor   \u{00b7}   Esc to cancel",
+                "Drag to select   \u{00b7}   Click a window   {00b7}   Right-click for this monitor   \u{00b7}   Esc to cancel",
                 40.0 * self.ui,
                 k,
             );
@@ -3175,14 +3246,11 @@ mod tests {
         }
         o.key(&Key::Named(NamedKey::Escape), None);
         assert!(matches!(&o.shapes[0], Shape::Text { text, .. } if text == "hi"));
-        // Escape again drops the tool; the next one only warns because there is
-        // a drawing; one more really cancels.
-        for _ in 0..2 {
-            assert!(matches!(
-                o.key(&Key::Named(NamedKey::Escape), None),
-                Outcome::Continue
-            ));
-        }
+        // Escape again drops the tool, the next one closes.
+        assert!(matches!(
+            o.key(&Key::Named(NamedKey::Escape), None),
+            Outcome::Continue
+        ));
         assert!(matches!(
             o.key(&Key::Named(NamedKey::Escape), None),
             Outcome::Cancel
@@ -3491,5 +3559,78 @@ mod live_size_tests {
             _ => panic!("expected a rectangle in progress"),
         }
         o.mouse_up();
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    fn overlay() -> Overlay {
+        let shot = Shot {
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 300,
+            rgba: vec![200; 400 * 300 * 4],
+        };
+        let mut o = Overlay::new(
+            Mode::Capture,
+            Config::default(),
+            Store::default(),
+            shot,
+            400,
+            300,
+            1.0,
+            vec![],
+        );
+        o.set_windows(vec![
+            Rect::from_xywh(50.0, 40.0, 120.0, 90.0).unwrap(),
+            Rect::from_xywh(30.0, 20.0, 300.0, 200.0).unwrap(),
+        ]);
+        o
+    }
+
+    #[test]
+    fn left_click_takes_topmost_window() {
+        let mut o = overlay();
+        o.mouse_move((60.0, 50.0));
+        assert!(o.hover_win.is_some());
+        o.mouse_down(false);
+        o.mouse_up();
+        let s = o.sel.unwrap();
+        assert_eq!(
+            (s.x(), s.y(), s.width(), s.height()),
+            (50.0, 40.0, 120.0, 90.0)
+        );
+    }
+
+    #[test]
+    fn right_click_takes_monitor() {
+        let mut o = overlay();
+        o.mouse_move((60.0, 50.0));
+        assert!(matches!(o.mouse_down(true), Outcome::Continue));
+        let s = o.sel.unwrap();
+        assert_eq!((s.width(), s.height()), (400.0, 300.0));
+    }
+
+    #[test]
+    fn esc_closes_when_idle_and_after_dropping_tool() {
+        let mut o = overlay();
+        assert!(matches!(
+            o.key(&Key::Named(NamedKey::Escape), None),
+            Outcome::Cancel
+        ));
+        let mut o = overlay();
+        o.mouse_down(true); // monitor
+        o.key(&Key::Character("p".into()), Some("p"));
+        assert!(matches!(
+            o.key(&Key::Named(NamedKey::Escape), None),
+            Outcome::Continue
+        ));
+        assert!(matches!(
+            o.key(&Key::Named(NamedKey::Escape), None),
+            Outcome::Cancel
+        ));
     }
 }

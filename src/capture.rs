@@ -229,3 +229,136 @@ mod platform {
         bail!("screen capture isn't supported on this OS yet")
     }
 }
+
+/// Visible top-level windows as (x, y, w, h) in the same screen coordinates as
+/// the capture, topmost first. Used for "click to capture a window". Empty
+/// where that isn't available (plain X11 for now); clicks then take the monitor.
+pub fn window_rects(shot: &Shot) -> Vec<(i32, i32, i32, i32)> {
+    windows::list(shot)
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::Shot;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
+        let out = unsafe { &mut *(data as *mut Vec<(i32, i32, i32, i32)>) };
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as _, 4);
+            if cloaked != 0 {
+                return 1;
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW != 0 && ex & WS_EX_APPWINDOW == 0 {
+                return 1;
+            }
+            // The desktop itself isn't a window to capture; clicks there take the monitor.
+            let mut class = [0u16; 64];
+            let n = GetClassNameW(hwnd, class.as_mut_ptr(), 64) as usize;
+            let class = String::from_utf16_lossy(&class[..n]);
+            if class == "Progman" || class == "WorkerW" {
+                return 1;
+            }
+            let mut r: RECT = std::mem::zeroed();
+            let ok = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                &mut r as *mut RECT as _,
+                std::mem::size_of::<RECT>() as u32,
+            ) == 0;
+            if !ok && GetWindowRect(hwnd, &mut r) == 0 {
+                return 1;
+            }
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            if w > 20 && h > 20 {
+                out.push((r.left, r.top, w, h));
+            }
+        }
+        1
+    }
+
+    pub fn list(_shot: &Shot) -> Vec<(i32, i32, i32, i32)> {
+        let mut out: Vec<(i32, i32, i32, i32)> = Vec::new();
+        unsafe {
+            EnumWindows(Some(collect), &mut out as *mut _ as LPARAM);
+        }
+        out
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod windows {
+    use super::Shot;
+
+    /// Hyprland: clients on the focused monitor's workspace, most recently
+    /// focused first, in the monitor's pixel coordinates (that's what grim -o
+    /// captured).
+    pub fn list(shot: &Shot) -> Vec<(i32, i32, i32, i32)> {
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            return vec![];
+        }
+        let json = |args: &[&str]| -> Option<serde_json::Value> {
+            let out = std::process::Command::new("hyprctl")
+                .args(args)
+                .output()
+                .ok()?;
+            serde_json::from_slice(&out.stdout).ok()
+        };
+        let Some(mons) = json(&["monitors", "-j"]) else {
+            return vec![];
+        };
+        let Some(mon) = mons
+            .as_array()
+            .and_then(|m| m.iter().find(|m| m["focused"].as_bool() == Some(true)))
+        else {
+            return vec![];
+        };
+        let (mx, my) = (
+            mon["x"].as_f64().unwrap_or(0.0),
+            mon["y"].as_f64().unwrap_or(0.0),
+        );
+        let ws = mon["activeWorkspace"]["id"].as_i64();
+        let lw =
+            mon["width"].as_f64().unwrap_or(1.0) / mon["scale"].as_f64().unwrap_or(1.0).max(0.1);
+        // Layout coordinates are logical; the capture is in physical pixels.
+        let scale = shot.width as f64 / lw.max(1.0);
+        let Some(clients) = json(&["clients", "-j"]) else {
+            return vec![];
+        };
+        let mut v: Vec<(i64, (i32, i32, i32, i32))> = clients
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["mapped"].as_bool() != Some(false) && c["hidden"].as_bool() != Some(true))
+            .filter(|c| c["workspace"]["id"].as_i64() == ws)
+            .filter_map(|c| {
+                let at = c["at"].as_array()?;
+                let size = c["size"].as_array()?;
+                let x = (at[0].as_f64()? - mx) * scale;
+                let y = (at[1].as_f64()? - my) * scale;
+                let w = size[0].as_f64()? * scale;
+                let h = size[1].as_f64()? * scale;
+                let order = c["focusHistoryID"].as_i64().unwrap_or(i64::MAX);
+                Some((order, (x as i32, y as i32, w as i32, h as i32)))
+            })
+            .collect();
+        v.sort_by_key(|(o, _)| *o);
+        v.into_iter().map(|(_, r)| r).collect()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+mod windows {
+    pub fn list(_shot: &super::Shot) -> Vec<(i32, i32, i32, i32)> {
+        vec![]
+    }
+}

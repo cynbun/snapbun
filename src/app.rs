@@ -287,7 +287,23 @@ impl App {
         } else {
             Mode::Capture
         };
-        let overlay = Overlay::new(
+        // Window positions, in the overlay's own coordinates, for click-to-capture.
+        let wins: Vec<tiny_skia::Rect> = if job == Job::Capture {
+            let (ox, oy) = if platform::is_wayland() {
+                (0, 0)
+            } else {
+                (origin.x, origin.y)
+            };
+            capture::window_rects(&shot)
+                .into_iter()
+                .filter_map(|(x, y, w, h)| {
+                    tiny_skia::Rect::from_xywh((x - ox) as f32, (y - oy) as f32, w as f32, h as f32)
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let mut overlay = Overlay::new(
             mode,
             self.cfg.clone(),
             self.store.clone(),
@@ -297,6 +313,7 @@ impl App {
             window.scale_factor() as f32,
             monitors,
         );
+        overlay.set_windows(wins);
         let context =
             softbuffer::Context::new(window.clone()).map_err(|e| anyhow::anyhow!("{e}"))?;
         let surface = softbuffer::Surface::new(&context, window.clone())

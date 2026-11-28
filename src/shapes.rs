@@ -319,8 +319,9 @@ fn draw_arrow(pm: &mut Pixmap, a: (f32, f32), b: (f32, f32), color: Rgb, width: 
         return;
     }
     let (ux, uy) = (dx / len, dy / len);
-    let head = (width * 4.0 + 8.0).min(len * 0.6);
-    let half = head * 0.55;
+    // A compact head: about 2.5x the line width, never more than half the arrow.
+    let head = (width * 2.5 + 7.0).min(len * 0.5);
+    let half = head * 0.5;
     let base = (b.0 - ux * head, b.1 - uy * head);
     let mut pb = PathBuilder::new();
     pb.move_to(a.0, a.1);

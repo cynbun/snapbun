@@ -145,6 +145,8 @@ pub struct Look {
     /// Blur the area outside the selection, 0 (off) to 40. Also adjustable
     /// with the sliders button in the toolbar.
     pub blur: u32,
+    /// Colour laid over the area outside the selection, as #rrggbb. Black by default.
+    pub dim_color: String,
     /// Accent colour for the selection outline and UI, as #rrggbb.
     pub accent: String,
     /// Default palette shown in the colour panel.
@@ -159,6 +161,7 @@ impl Default for Look {
             animations: true,
             dim: 0.45,
             blur: 0,
+            dim_color: "#000000".into(),
             accent: "#ff6f91".into(),
             palette: [
                 "#e53935", "#fb8c00", "#fdd835", "#43a047", "#1e88e5", "#8e24aa", "#ffffff",
