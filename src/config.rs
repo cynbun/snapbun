@@ -264,7 +264,21 @@ pub fn dirs() -> Option<directories::ProjectDirs> {
     directories::ProjectDirs::from(brand::QUALIFIER, brand::ORG, brand::BIN)
 }
 
+/// Portable mode: when a file named `portable.txt` sits next to the exe, all
+/// settings and data live in a `snapbun-data` folder next to it instead of the
+/// user profile, so the whole folder can be moved or run from a USB stick.
+pub fn portable_root() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    dir.join("portable.txt")
+        .exists()
+        .then(|| dir.join(format!("{}-data", brand::BIN)))
+}
+
 pub fn config_path() -> PathBuf {
+    if let Some(root) = portable_root() {
+        return root.join("config.toml");
+    }
     match dirs() {
         Some(d) => d.config_dir().join("config.toml"),
         None => PathBuf::from(format!("{}.toml", brand::BIN)),
@@ -272,6 +286,9 @@ pub fn config_path() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
+    if let Some(root) = portable_root() {
+        return root.join("data");
+    }
     match dirs() {
         Some(d) => d.data_dir().to_path_buf(),
         None => PathBuf::from("."),
