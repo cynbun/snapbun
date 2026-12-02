@@ -214,6 +214,7 @@ snapbun history         list clipboard history (history open, history clear)
 snapbun settings        open the settings window
 snapbun settings file   open the settings file (settings path just prints where it is)
 snapbun autostart on    start with the system (autostart off)
+snapbun quit            stop the copy running in the background
 snapbun doctor          check that capture, clipboard and hotkeys work here
 ```
 

@@ -799,6 +799,11 @@ impl ApplicationHandler<UserEvent> for App {
                 #[cfg(windows)]
                 self.live_tick(el);
             }
+            UserEvent::Remote(cmd) if cmd == "quit" => {
+                // Also what the installer sends before it replaces the program.
+                self.store.save();
+                el.exit();
+            }
             UserEvent::Remote(cmd) => {
                 let job = match cmd.as_str() {
                     "record-gif" => Some(Job::RecordGif),

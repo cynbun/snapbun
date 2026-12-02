@@ -72,7 +72,8 @@ Filename: "{app}\{#AppExe}"; Description: "Start {#AppName} now"; Flags: nowait 
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/C taskkill /IM {#AppExe} /F"; Flags: runhidden; RunOnceId: "StopApp"
+Filename: "{app}\snapbun.com"; Parameters: "quit"; Flags: runhidden; RunOnceId: "QuitApp"
+Filename: "{cmd}"; Parameters: "/C timeout /T 2 /NOBREAK >NUL & taskkill /IM {#AppExe} /F"; Flags: runhidden; RunOnceId: "StopApp"
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
@@ -176,21 +177,62 @@ begin
   end;
 end;
 
-// On a self-update the app starts this setup and then quits. Give it up to
-// 15 seconds to finish quitting before files get replaced. If it's still
-// running after that, CloseApplications takes over.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  I: Integer;
+procedure WaitForApp(Tries: Integer);
 begin
-  Result := '';
-  if not WizardSilent then exit;
-  I := 0;
-  while AppExeInUse and (I < 60) do
+  while AppExeInUse and (Tries > 0) do
   begin
     Sleep(250);
-    I := I + 1;
+    Tries := Tries - 1;
   end;
+end;
+
+// Ends the copy that runs from the install folder, and no other one (a
+// portable copy somewhere else keeps going).
+procedure EndInstalledApp;
+var
+  Wmi, List, Proc: Variant;
+  I: Integer;
+  Exe: string;
+begin
+  Exe := ExpandConstant('{app}\{#AppExe}');
+  try
+    Wmi := CreateOleObject('WbemScripting.SWbemLocator');
+    List := Wmi.ConnectServer('.', 'root\cimv2').ExecQuery(
+      'SELECT * FROM Win32_Process WHERE Name = "{#AppExe}"');
+    for I := 0 to List.Count - 1 do
+    begin
+      Proc := List.ItemIndex(I);
+      if not VarIsNull(Proc.ExecutablePath) then
+        if CompareText(Proc.ExecutablePath, Exe) = 0 then
+          Proc.Terminate;
+    end;
+  except
+    Log('Could not end the running copy: ' + GetExceptionMessage);
+  end;
+end;
+
+// The running app has to go before its files can be replaced. On a self-update
+// it quits by itself. Otherwise it is asked to, and since versions before
+// 1.0.1 don't know "quit", it is ended if it's still there after that.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if WizardSilent then WaitForApp(12);
+  if AppExeInUse then
+  begin
+    if FileExists(ExpandConstant('{app}\snapbun.com')) then
+      Exec(ExpandConstant('{app}\snapbun.com'), 'quit', '', SW_HIDE, ewNoWait, Code);
+    WaitForApp(16);
+  end;
+  if AppExeInUse then
+  begin
+    EndInstalledApp;
+    WaitForApp(20);
+  end;
+  if AppExeInUse then
+    Result := '{#AppName} is still running. Right-click the bunny in the tray, choose Quit, and try again.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

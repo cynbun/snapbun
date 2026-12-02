@@ -6,14 +6,28 @@
 
 use std::process::{Command, ExitCode};
 
+#[allow(dead_code)]
+#[path = "brand.rs"]
+mod brand;
+
 fn main() -> ExitCode {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p.with_extension("exe"),
+    let me = match std::env::current_exe() {
+        Ok(p) => p,
         Err(e) => {
             eprintln!("can't find myself: {e}");
             return ExitCode::FAILURE;
         }
     };
+    // Never itself: this would start copies of itself without end.
+    let exe = me.with_file_name(format!("{}.exe", brand::BIN));
+    if exe == me || !exe.exists() {
+        eprintln!(
+            "{} isn't next to this program; reinstall {}.",
+            exe.display(),
+            brand::NAME
+        );
+        return ExitCode::FAILURE;
+    }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let background = args.is_empty() || matches!(args[0].to_str(), Some("daemon") | Some("run"));
     let mut cmd = Command::new(&exe);

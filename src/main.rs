@@ -49,6 +49,7 @@ Usage:
   {bin} history         list clipboard history  (history open | history clear)
   {bin} settings        open the settings window (settings file: the text file, settings path: print it)
   {bin} autostart on    start with the system   (autostart off)
+  {bin} quit            stop the copy running in the background
   {bin} doctor          check that hotkeys, capture and clipboard work here
   {bin} --help | --version
 
@@ -111,6 +112,15 @@ fn main() {
         "settings" | "config" => settings_cmd(args.get(1).map(String::as_str)),
         "autostart" => autostart_cmd(args.get(1).map(String::as_str)),
         "doctor" => doctor(),
+        "quit" => {
+            if ipc::send("quit") {
+                println!("Stopped.");
+                0
+            } else {
+                println!("{} isn't running.", brand::NAME);
+                1
+            }
+        }
         "__assets" => match logo::write_assets(std::path::Path::new(
             args.get(1).map(String::as_str).unwrap_or("assets"),
         )) {
