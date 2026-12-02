@@ -23,7 +23,7 @@
 
 ### Select
 
-Drag an area, or click a window to take exactly that window. Hover over a window for two seconds and it lights up, so you can see what a click would take. Right-click takes the whole monitor. After that, drag the edges to resize, drag inside to move, or nudge it with the arrow keys.
+Drag an area, or click a window to take exactly that window. Right-click takes the whole monitor. After that, drag the edges to resize, drag inside to move, or nudge it with the arrow keys.
 
 ### Draw
 
