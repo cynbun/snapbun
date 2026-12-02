@@ -42,6 +42,7 @@ $lines = foreach ($f in @($setup, $zip)) {
     $h = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
     "$h  $(Split-Path $f -Leaf)"
 }
-$lines | Set-Content (Join-Path $root "dist\SHA256SUMS.txt") -Encoding ascii
+# LF line endings, so sha256sum -c can read it on Linux.
+[IO.File]::WriteAllText((Join-Path $root "dist\SHA256SUMS.txt"), (($lines -join "`n") + "`n"))
 Get-ChildItem dist | Where-Object { $_.Name -like "*$version*" -or $_.Name -eq "SHA256SUMS.txt" } |
     Select-Object Name, @{ n = "MB"; e = { [math]::Round($_.Length / 1MB, 2) } }

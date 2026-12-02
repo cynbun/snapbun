@@ -8,8 +8,20 @@ Set-Location $root
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
 Write-Host "Building version $version"
 
+# Keep this PC's paths (and with them the user name) out of the exe.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+$rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    "--remap-path-prefix=$cargoHome=cargo"
+    "--remap-path-prefix=$rustup=rustup"
+    "--remap-path-prefix=$root=src"
+) -join [char]0x1f
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+foreach ($exe in Get-ChildItem target\release\*.exe) {
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($exe.FullName))
+    if ($text.Contains($env:USERPROFILE)) { throw "$($exe.Name) contains a path from this PC" }
+}
 
 $candidates = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
