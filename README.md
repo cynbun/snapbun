@@ -140,11 +140,47 @@ To check a download, compare it with `SHA256SUMS.txt` on the release page.
 
 ### Linux
 
+There's no ready-made Linux download, so you build it; that takes a few minutes.
+
+**1. Packages.** A C compiler and git for building, `grim` and `wl-clipboard` for Wayland, `wf-recorder` or `ffmpeg` for recording. The rest are small libraries most desktops already have.
+
+Arch, CachyOS, EndeavourOS, Manjaro:
+
 ```sh
+sudo pacman -S --needed base-devel git curl grim wl-clipboard wf-recorder ffmpeg libxkbcommon libxkbcommon-x11 libxcursor libxi
+```
+
+Debian, Ubuntu, Linux Mint, Pop!_OS:
+
+```sh
+sudo apt install build-essential pkg-config git curl grim wl-clipboard wf-recorder ffmpeg libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6
+```
+
+Fedora:
+
+```sh
+sudo dnf install gcc pkgconf-pkg-config git curl grim wl-clipboard wf-recorder ffmpeg-free libxkbcommon libxkbcommon-x11 libXcursor libXi
+```
+
+openSUSE:
+
+```sh
+sudo zypper install gcc pkg-config git curl grim wl-clipboard wf-recorder ffmpeg libxkbcommon0 libxkbcommon-x11-0 libXcursor1 libXi6
+```
+
+On X11 only, you can leave out `grim`, `wl-clipboard` and `wf-recorder`.
+
+**2. Rust 1.88 or newer.** Many distributions ship an older one. If `rustc --version` says less, get it from [rustup.rs](https://rustup.rs).
+
+**3. Snapbun itself:**
+
+```sh
+git clone https://github.com/cynbun/snapbun.git
+cd snapbun
 sh installer/linux/install.sh
 ```
 
-This builds Snapbun if needed and puts it in `~/.local/bin`, with an icon and a menu entry.
+This builds Snapbun and puts it in `~/.local/bin`, with an icon and a menu entry. To update, run `git pull`, `cargo build --release` and the install script again. Then, depending on your desktop:
 
 - **X11:** run `snapbun` once, or `snapbun autostart on`, and it listens for the hotkeys.
 - **Wayland:** apps can't grab global keys, so let your compositor do it. Install `grim` for capturing, and `wf-recorder` or `ffmpeg` for recording. For Hyprland:
