@@ -282,4 +282,4 @@ MIT. See [LICENSE](LICENSE).
 
 ## Credits
 
-Snapbun is by [cynbun](https://github.com/cynbun): the idea, the look and the bunny, and every call on what it should do and how it should feel. Much of the code was written with an AI coding assistant (Claude) working from those decisions, then tested on real use.
+Snapbun is by [cynbun](https://github.com/cynbun): the idea, the look and the bunny, and every call on what it should do and how it should feel. AI assistance was used during development.
